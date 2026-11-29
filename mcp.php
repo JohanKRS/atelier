@@ -62,6 +62,8 @@ try {
     }
     [$user,$key]=$resolved;
     $vault->useOwner($user['id']);
+    // An account used only through MCP gets what password recovery needs too (Users::prepare).
+    try { $user=$users->prepare($user,$key); } catch (\Throwable $e) { Studio\logFailure($e); }
     Studio\Catalog::use($vault->modelLists($key));
     // Origin is not checked: authentication is a bearer token that a browser never sends on its own, and there are
     // no cookies or CORS headers here, so another site can neither call nor read this endpoint.

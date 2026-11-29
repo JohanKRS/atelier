@@ -556,6 +556,9 @@ details.plain > .stack, details.plain > form { padding-top: 14px; }
 .user-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .user-name { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); font-weight: 550; flex-wrap: wrap; }
 .user-delete { grid-column: 1 / -1; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--danger-soft); }
+.user-actions { display: flex; align-items: center; gap: 2px; }
+.user-edit { grid-column: 1 / -1; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.user-edit-mcp { align-items: center; }
 /* Configurações: the sections listed on the left in groups (across the top on a phone), one shown at a time, each in
    cards of the same look. The window keeps its size from one section to the next. */
 .sheet.settings-sheet { width: min(880px, calc(100vw - 24px)); height: min(720px, calc(100vh - 48px)); height: min(720px, calc(100dvh - 48px)); padding: 0; overflow: hidden; }

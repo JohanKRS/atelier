@@ -346,7 +346,7 @@ async function init() {
     buildOptionLists(); stories.setWriters(data.writers || null); stories.setReaderPrefs(data.reader || null); stories.setStoryPrefs(data.story_prefs || null);
     $('#gate-title').textContent = data.initialized ? t('Sign in') : t('Initial setup');
     $('#gate-description').hidden = data.initialized;
-    $('#gate-description').textContent = t('Enter the installation code from config.php and create the first user, who will be the administrator. There is no password recovery: keep it safe.');
+    $('#gate-description').textContent = t('Enter the installation code from config.php and create the first user, who will be the administrator. Keep the password safe: until there is another administrator, nobody can give you a new one.');
     $('#install-fields').hidden = data.initialized; $('#confirm-wrap').hidden = data.initialized;
     $('#setup-hint').textContent = data.setup_ready ? '' : t('Set setup_token in config.php to at least 24 random characters.');
     $('#setup-hint').hidden = data.setup_ready;
@@ -5419,7 +5419,15 @@ function renderAccount() {
   $('#mcp-status').textContent = mcp ? t('Active token, created on {created}. {used}', { created: dateTime(mcp.created), used: mcp.used ? t('Last used on {used}.', { used: dateTime(mcp.used) }) : t('Not used yet.') }) : t('No active token.');
   $('#mcp-revoke').hidden = !mcp;
   $('#mcp-generate').textContent = mcp ? t('Generate a new token') : t('Generate token');
+  $('#recovery-on').checked = user.recovery !== 'off';
+  $('#recovery-status').textContent = user.recovery === 'ready' ? t('On: an administrator can give you a new password.') : user.recovery === 'pending' ? t('On. It is ready once an administrator signs in with this version.') : t('Off: only your password opens your library.');
 }
+$('#recovery-on').onchange = async e => {
+  const on = e.target.checked; setError('#settings-error');
+  if (!on && !await confirmAction({ title: t('Turn off password recovery?'), message: t('Without it, nobody can give you a new password: if you forget yours, your pictures and stories cannot be opened again.'), confirm: t('Turn off') })) { e.target.checked = true; return; }
+  try { state.user = (await api('recovery', { on })).user; renderAccount(); toast(on ? t('Password recovery on.') : t('Password recovery off.')); }
+  catch (err) { setError('#settings-error', err.message); renderAccount(); }
+};
 /** The token once, ready to paste into a Claude connector (URL) or into Claude Code (header). */
 function tokenBlock(url, token) {
   const row = (label, value) => {
@@ -5458,37 +5466,112 @@ $('#rename-form').onsubmit = async e => {
 };
 
 async function loadUsers() {
-  try { renderUsers((await api('users')).users); } catch (err) { setError('#settings-error', err.message); }
+  try { const result = await api('users'); renderUsers(result.users, result.can_reset); } catch (err) { setError('#settings-error', err.message); }
 }
-function renderUsers(users) {
+// Settings › Users: each user with Edit (name, administrator, a new password) and Delete. Changing who is an
+// administrator changes nothing in anyone's library; there is always one, and a new password works only for a user who
+// allows recovery (Name and password) and once the administrator holds the recovery key.
+function renderUsers(users, canReset) {
+  const admins = users.filter(u => u.admin).length;
   $('#users-list').replaceChildren(...users.map(user => {
     const self = user.id === state.user?.id;
-    const meta = [plural(user.images, t('{n} image'), t('{n} images')), user.has_key ? '' : t('no API key'), user.mcp ? t('MCP on') : '', t('created on {date}', { date: dateTime(user.created) })].filter(Boolean).join(' · ');
+    const recovery = user.recovery === 'off' ? t('password recovery off') : user.recovery === 'pending' ? t('recovery after the next sign-in') : '';
+    const meta = [plural(user.images, t('{n} image'), t('{n} images')), user.has_key ? '' : t('no API key'), user.mcp ? t('MCP on') : '', recovery, t('created on {date}', { date: dateTime(user.created) })].filter(Boolean).join(' · ');
     const row = h('div', { class: 'user-row' }, h('div', { class: 'user-main' },
       h('span', { class: 'user-name' }, user.name, self ? h('span', { class: 'muted' }, ' ' + t('(you)')) : '', user.admin ? h('span', { class: 'pill' }, t('Administrator')) : ''),
       h('span', { class: 'muted' }, meta)));
-    if (self) return row;
-    const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, 'aria-label': t('Your password') });
-    const confirmBox = h('form', { class: 'user-delete stack', hidden: true },
-      h('p', { class: 'hint' }, t('Deleting {name} erases this user\'s library ({images}) and their requests, for good. Type your password to confirm.', { name: user.name, images: plural(user.images, t('{n} image'), t('{n} images')) })),
-      password,
-      h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { confirmBox.hidden = true; password.value = ''; } }, t('Cancel')),
-        h('button', { type: 'submit', class: 'btn danger small' }, t('Delete user'))));
-    confirmBox.onsubmit = async e => {
-      e.preventDefault(); setError('#settings-error');
-      try { await api('user-delete', { id: user.id, password: password.value }); toast(t('User {name} deleted.', { name: user.name })); loadUsers(); }
-      catch (err) { setError('#settings-error', err.message); password.select(); }
-    };
-    row.append(h('button', { type: 'button', class: 'icon-btn small danger', title: t('Delete {name}', { name: user.name }), 'aria-label': t('Delete {name}', { name: user.name }),
-      onclick: () => { confirmBox.hidden = !confirmBox.hidden; if (!confirmBox.hidden) password.focus(); } }, icon('trash')), confirmBox);
+    const actions = h('div', { class: 'user-actions' });
+    const editor = userEditor(user, { self, lastAdmin: user.admin && admins <= 1, canReset });
+    const toggle = (box, other) => { other.hidden = true; box.hidden = !box.hidden; if (!box.hidden) box.querySelector('input:not([type=checkbox]):not([disabled])')?.focus(); };
+    let confirmBox = null;
+    actions.append(h('button', { type: 'button', class: 'icon-btn small', title: t('Edit {name}', { name: user.name }), 'aria-label': t('Edit {name}', { name: user.name }), 'aria-expanded': 'false',
+      onclick: e => { toggle(editor, confirmBox || h('div')); e.currentTarget.setAttribute('aria-expanded', String(!editor.hidden)); } }, icon('pencil')));
+    if (!self) {
+      const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, 'aria-label': t('Your password') });
+      confirmBox = h('form', { class: 'user-delete stack', hidden: true },
+        h('p', { class: 'hint' }, t('Deleting {name} erases this user\'s library ({images}) and their requests, for good. Type your password to confirm.', { name: user.name, images: plural(user.images, t('{n} image'), t('{n} images')) })),
+        password,
+        h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { confirmBox.hidden = true; password.value = ''; } }, t('Cancel')),
+          h('button', { type: 'submit', class: 'btn danger small' }, t('Delete user'))));
+      confirmBox.onsubmit = async e => {
+        e.preventDefault(); setError('#settings-error');
+        try { await api('user-delete', { id: user.id, password: password.value }); toast(t('User {name} deleted.', { name: user.name })); loadUsers(); }
+        catch (err) { setError('#settings-error', err.message); password.select(); }
+      };
+      actions.append(h('button', { type: 'button', class: 'icon-btn small danger', title: t('Delete {name}', { name: user.name }), 'aria-label': t('Delete {name}', { name: user.name }),
+        onclick: () => toggle(confirmBox, editor) }, icon('trash')));
+    }
+    row.append(actions, editor);
+    if (confirmBox) row.append(confirmBox);
     return row;
   }));
+}
+/** The form that edits one user, under its row. The role and a new password ask for the administrator's own password. */
+function userEditor(user, { self, lastAdmin, canReset }) {
+  const name = h('input', { value: user.name, maxlength: 40, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true, class: 'user-edit-name' });
+  const admin = h('input', { type: 'checkbox', class: 'user-edit-admin', checked: user.admin, disabled: lastAdmin });
+  const password = h('input', { type: 'password', autocomplete: 'new-password', minlength: 12, class: 'user-edit-password' });
+  const again = h('input', { type: 'password', autocomplete: 'new-password', minlength: 12, class: 'user-edit-confirm' });
+  const current = h('input', { type: 'password', autocomplete: 'current-password', class: 'user-edit-current' });
+  const currentWrap = h('label', { hidden: true }, t('Your password, to confirm'), current);
+  const roleHint = lastAdmin ? t('{name} is the only administrator. To take the role away, make another user an administrator first.', { name: user.name })
+    : t('An administrator creates, edits and deletes users, gives a new password to those who allow it and runs the hosting test. The pictures, stories and keys stay with each user.');
+  let passwordPart;
+  if (self) passwordPart = h('p', { class: 'hint' }, t('To change your own password, use Name and password.'));
+  else if (user.recovery === 'off') passwordPart = h('p', { class: 'hint' }, t('{name} turned off password recovery by an administrator, so only their current password opens their library.', { name: user.name }));
+  else if (user.recovery === 'pending') passwordPart = h('p', { class: 'hint' }, t('{name}\'s password can be changed after they next sign in (or use their MCP access) with this version.', { name: user.name }));
+  else if (!canReset) passwordPart = h('p', { class: 'hint' }, t('You do not have the recovery key yet. It arrives when an administrator who has it opens Settings › Users.'));
+  else passwordPart = h('div', { class: 'stack' },
+    h('div', { class: 'row2' }, h('label', {}, t('New password'), password), h('label', {}, t('Confirm new password'), again)),
+    h('p', { class: 'hint' }, t('Leave empty to keep it. With a new password, {name}\'s library, stories and keys stay as they are; their open sessions end, and their MCP access keeps working.', { name: user.name })));
+  const mcp = user.mcp && !self ? h('div', { class: 'row-end user-edit-mcp' }, h('span', { class: 'hint grow' }, t('MCP access on, created on {created}.', { created: dateTime(user.mcp.created) })),
+    h('button', { type: 'button', class: 'btn ghost small danger-text', onclick: async () => {
+      if (!await confirmAction({ title: t('Revoke {name}\'s MCP access?', { name: user.name }), message: t('Clients that use this token lose access to this user. They can make a new token in Settings › MCP access.'), confirm: t('Revoke'), danger: true })) return;
+      setError('#settings-error');
+      try { await api('user-mcp-revoke', { id: user.id }); toast(t('MCP access revoked.')); loadUsers(); } catch (err) { setError('#settings-error', err.message); }
+    } }, t('Revoke MCP access'))) : null;
+  const needsCurrent = () => admin.checked !== user.admin || password.value !== '';
+  const follow = () => { currentWrap.hidden = !needsCurrent(); current.required = !currentWrap.hidden; };
+  admin.addEventListener('change', follow); password.addEventListener('input', follow);
+  const form = h('form', { class: 'user-edit stack', hidden: true, novalidate: true },
+    h('label', {}, t('Name used to sign in'), name),
+    h('label', { class: 'switch' }, admin, h('span', { class: 'switch-track', 'aria-hidden': 'true' }), h('span', {}, t('Administrator'))),
+    h('p', { class: 'hint' }, roleHint),
+    passwordPart, mcp, currentWrap,
+    h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { form.reset(); follow(); form.hidden = true; } }, t('Cancel')),
+      h('button', { type: 'submit', class: 'btn primary small' }, t('Save'))));
+  form.onsubmit = async e => {
+    e.preventDefault(); setError('#settings-error');
+    const body = { id: user.id };
+    if (name.value.trim() !== user.name) body.name = name.value.trim();
+    if (admin.checked !== user.admin) body.admin = admin.checked;
+    if (password.value !== '') {
+      if (password.value !== again.value) { setError('#settings-error', t('The new passwords do not match.')); again.select(); return; }
+      if (password.value.length < 12) { setError('#settings-error', t('Use a password between 12 and 1,024 characters.')); password.select(); return; }
+      body.password = password.value;
+    }
+    if (Object.keys(body).length === 1) { form.hidden = true; return; }
+    if (needsCurrent()) {
+      if (!current.value) { setError('#settings-error', t('Type your password to confirm.')); current.focus(); return; }
+      body.current = current.value;
+    }
+    if (self && body.admin === false && !await confirmAction({ title: t('Stop being an administrator?'), message: t('You stop seeing Users and the hosting test here. Your pictures, stories and keys stay as they are, and another administrator can give the role back.'), confirm: t('Stop being an administrator'), danger: true })) return;
+    try {
+      const result = await api('user-update', body);
+      const done = [body.name ? t('Name saved.') : '', body.admin === true ? t('{name} is now an administrator.', { name: result.user.name }) : body.admin === false ? t('{name} is no longer an administrator.', { name: result.user.name }) : '',
+        body.password ? t('New password saved for {name}.', { name: result.user.name }) : ''].filter(Boolean).join(' ');
+      toast(done);
+      state.user = result.self; renderAccount();
+      if (state.user.admin) loadUsers();
+    } catch (err) { setError('#settings-error', err.message); (err.status === 403 ? current : name).select?.(); }
+  };
+  return form;
 }
 $('#user-form').onsubmit = async e => {
   e.preventDefault(); setError('#settings-error');
   if ($('#user-password').value !== $('#user-confirm').value) { setError('#settings-error', t('The new user\'s passwords do not match.')); return; }
   try {
-    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, mcp: $('#user-mcp').checked });
+    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, mcp: $('#user-mcp').checked, admin: $('#user-admin').checked });
     $('#user-form').reset(); loadUsers();
     $('#user-created').replaceChildren(h('p', { class: 'hint' }, result.user.has_key ? t('User {name} created, with your API key. To use their library, sign out and sign in with their name and password.', { name: result.user.name })
       : t('User {name} created. To use their library, sign out and sign in with their name and password.', { name: result.user.name })),

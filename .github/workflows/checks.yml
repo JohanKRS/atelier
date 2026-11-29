@@ -63,6 +63,7 @@ jobs:
           php tests/gpu_images.php
           php tests/clean_php.php
           php tests/mcp_tools.php
+          php tests/users.php
           php tests/i18n.php
       - name: Installation regression checks
         run: |
