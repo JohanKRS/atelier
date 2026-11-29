@@ -4,6 +4,18 @@ What changed in each version of Atelier. Versions follow [Semantic Versioning](h
 
 To update an install, replace the app files with the ones from the new zip and keep `config.php`, `data-dir.php` (if present) and the data folder.
 
+## [Unreleased]
+
+### Library
+
+- **A video's page now looks like a picture's**, so going from one to the other in a stack no longer changes the whole screen:
+  - The **versions column** is the same: the title (**Versions** or **Stack**), the **Tree** and **Chronological** switch, the same list with the same lines between versions, and the cover and stack bars at the bottom. A video's **Saved frames** sit between the list and those bars. ↑ and ↓ follow the list, as for a picture.
+  - The **left column** has the same layout: the frame on screen with its tools in the same grid as a picture's edit tools (**Edit**, **Upscale**, **Reference**, **Animate**, **Save**, **Download**), then the **Prompt** with **Copy**, the buttons (**Use prompt**, **Make a video from this one**) and the details.
+  - A video made on the GPU now shows its **prompt** and how it was made (model, aspect ratio, resolution, quality, seed), and **Use prompt** opens the video window with its prompt and options (not its seed, so the video comes out new), as a picture's does. One sent from the computer says so, as an imported picture does.
+  - The details start with the same rows as a picture's: **Type**, **Size**, **Created** and **File**.
+  - The video is as large as a picture, in the same place, and its controls float on one line in the space under it, where a picture has **Animate** and its size, instead of a strip across the bottom. On a narrow screen the bar to drag gets a line of its own; on a phone or an upright tablet the controls stay right under the video, as before.
+- **The details of a picture say how large its file is**, as a video's do: **File: PNG · 2.4 MB**. Sizes are now in KB, MB or GB, whichever suits them, for pictures, for videos and in what **Convert to JPEG** says.
+
 ## [1.7.0] - 2026-11-26
 
 ### Pictures on the GPU

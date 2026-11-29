@@ -10,6 +10,12 @@ final class Crypto
         return $nonce . sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, $context, $nonce, $key);
     }
 
+    /** How long the plain content of a sealed one of $sealed bytes is: seal() adds a nonce and a tag. */
+    public static function plainLength(int $sealed): int
+    {
+        return max(0, $sealed - SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES - SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES);
+    }
+
     public static function open(string $cipher, string $key, string $context): string
     {
         $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;

@@ -44,6 +44,15 @@ export function megabytes(bytes) {
   return `${mb.toLocaleString(locale, { maximumFractionDigits: mb < 10 ? 1 : 0 })} MB`;
 }
 
+/** The size of a file in the unit that suits it: "840 KB", "2,4 MB", "1,2 GB" (a file under 1 KB still reads "1 KB"). */
+export function fileSize(bytes) {
+  const kb = bytes / 1024;
+  if (kb < 1000) return `${Math.max(1, Math.round(kb)).toLocaleString(locale)} KB`;
+  if (kb < 1000 * 1024) return megabytes(bytes);
+  const gb = kb / 1048576;
+  return `${gb.toLocaleString(locale, { maximumFractionDigits: gb < 10 ? 1 : 0 })} GB`;
+}
+
 /** Pieces of an upload as [offset, length]: `piece` bytes each, the last one shorter. */
 export function pieces(size, piece) {
   const out = [];

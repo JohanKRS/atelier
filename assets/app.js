@@ -2,7 +2,7 @@ import { t, language, locale, number } from './i18n.js';
 // The other modules load with this file's version, so a new upload never mixes old and new code behind a cache.
 const assetVersion = new URL(import.meta.url).search;
 const [{ snap16, frameKind, keptArea, validateFrame, frameTooLarge, resizeFrame, panFrame, sizeFrame, centerFrame, ratioFrame, aroundFrame, resizeCrop, resizeLocked, lockedSize, holdCrop, frameView, API_LIMITS, GPU_LIMITS }, { versionNumbers, buildTree, branches, forkDepth, validSize, editSize, aspectOf, upscaleSizes },
-  { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, COMMON_RATES },
+  { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, fileSize, COMMON_RATES },
   { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }] =
   await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu'].map(name => import(`./${name}.js${assetVersion}`)));
 
@@ -2885,9 +2885,9 @@ function nodeOf(id) { return viewer.lineage?.nodes.find(n => n.id === id); }
 function renderViewer() {
   const video = isVideo(viewer.item);
   viewerDialog.dataset.kind = video ? 'video' : 'image';
-  $('#versions-aside').setAttribute('aria-label', video ? t('Saved frames') : t('Versions'));
   renderViewerHeader();
-  if (video) { renderVideoPanel(); renderFrames(); renderPlayer(); renderStack(); renderCover(); return; }
+  // A video has the same versions column as an image (its stack as a tree or in time order), with its saved frames under it.
+  if (video) { renderVideoPanel(); renderFrames(); renderPlayer(); renderVersions(); return; }
   renderEditPanel();
   renderInfo();
   renderVersions();
@@ -2927,9 +2927,9 @@ async function navigate(step) {
   const target = state.gallery.items[index + step];
   if (target) openViewer(target.id, { history: 'replace' });
 }
-/** ↑ and ↓: the previous or next version in the order the versions panel shows (tree or chronological), or for a video the next item of its stack. */
+/** ↑ and ↓: the previous or next version in the order the versions panel shows (tree or chronological), for a video too. */
 function navigateVersion(step) {
-  const nodes = $$(`${isVideo(viewer.item) ? '#stack-list' : '#versions-list'} button.vnode[data-id]`), at = nodes.findIndex(el => el.dataset.id === viewer.id);
+  const nodes = $$('#versions-list button.vnode[data-id]'), at = nodes.findIndex(el => el.dataset.id === viewer.id);
   const target = at < 0 ? null : nodes[at + step];
   if (target) openViewer(target.dataset.id, { history: 'replace' });
 }
@@ -3070,6 +3070,9 @@ const STACKED = '(max-width: 920px), (orientation: portrait) and (max-width: 118
 // what comes under it moves up for a wide picture and down for a tall one. Nothing of the picture is cut off.
 const PHONE = '(max-width: 699.98px), (max-height: 540px)';
 const STRIP = 46, BRUSH_STRIP = 56; // under the picture on a phone: its size, Comparar and Ajustar; over them, the brush's bar
+// Side by side, the picture keeps this margin above and below it; a video's floating bar sits in the one below, 6px from
+// the stage's edge and 6px from the picture (style.css).
+const STAGE_MARGIN = 52, FLOATING_BAR_GAP = 12;
 let stageUnder = 0; // the height of what the stage holds under the picture, where the picture never goes
 function fitStage() {
   const stage = $('#stage'), frame = $('#stage-frame');
@@ -3078,14 +3081,19 @@ function fitStage() {
   const immersive = viewerDialog.classList.contains('immersive');
   const stacked = matchMedia(STACKED).matches && viewer.mode !== 'expand' && !immersive;
   const phone = stacked && matchMedia(PHONE).matches;
-  // A video keeps its controls below the picture; the picture is centered in the space above them.
-  const bar = isVideo(viewer.item) && !immersive ? $('#video-bar').offsetHeight : 0;
-  const under = bar || (phone ? STRIP + (viewer.mode === 'mask' ? BRUSH_STRIP : 0) : 0);
+  // A video keeps its controls below the picture. Where the viewer stacks they are a strip right under it, and the
+  // picture is centered in the space above them. Side by side they float in the margin under the picture, where an image
+  // has its chips, so a video takes the place and the size an image has there; the margin grows only by what the bar
+  // needs beyond it (a bar in two rows, on a narrow stage).
+  const video = isVideo(viewer.item) && !immersive, barHeight = video ? $('#video-bar').offsetHeight : 0;
+  const bar = stacked ? barHeight : 0;
+  const lift = video && !stacked ? Math.max(0, barHeight + FLOATING_BAR_GAP - STAGE_MARGIN) : 0;
+  const under = bar || lift || (phone ? STRIP + (viewer.mode === 'mask' ? BRUSH_STRIP : 0) : 0);
   stageUnder = under;
   stage.style.paddingBottom = under ? `${under}px` : '';
   stage.style.setProperty('--under', `${under}px`);
   stage.classList.toggle('edge', phone); stage.dataset.mode = viewer.mode;
-  const room = immersive ? 0 : phone ? under : bar ? bar + 40 : 104;
+  const room = immersive ? 0 : phone ? under : bar ? bar + 40 : STAGE_MARGIN * 2 + lift;
   if (phone) {
     // Held upright, the picture always takes the whole width, however tall that makes it: the page scrolls. With the
     // phone lying down, or while an area is painted, the picture stays within the screen, to be seen whole.
@@ -3270,8 +3278,9 @@ function renderCover() {
   button.replaceChildren(icon(mine ? 'undo' : 'image'), mine ? (stack ? t('Back to the newest item') : t('Back to the newest version')) : stack ? t('Use as the stack\'s cover') : t('Use this one as the cover'));
 }
 /**
- * A stack made by hand: the versions panel lists all its items (each image a tree of its own) under "Pilha", and a
- * video shows them above its frames. The bar under the list takes this image (with its versions) out, or undoes it.
+ * A stack made by hand: the versions panel lists all its items (each image a tree of its own, each video an item of its
+ * own) under "Pilha", whether an image or a video is on screen. The bar under the list takes this item (with its
+ * versions) out, or undoes the stack.
  */
 function renderStack() {
   const lineage = viewer.lineage, item = viewer.item, video = isVideo(item);
@@ -3279,24 +3288,14 @@ function renderStack() {
   const live = stack ? lineage.nodes.filter(n => !n.deleted) : [];
   setText($('#versions-title'), stack ? t('Stack') : t('Versions'));
   $('#versions-title').title = stack ? t('↑ and ↓ go through the stack\'s items in the order of this list') : t('↑ and ↓ go through the versions in the order of this list');
-  $('#stack-head').hidden = $('#stack-list').hidden = !(stack && video);
   $('#stack-bar').hidden = !stack;
-  if (!stack) { $('#stack-list').replaceChildren(); delete $('#stack-list').dataset.shape; return; }
+  if (!stack) return;
   const images = new Set(live.map(n => n.root)).size;
   const items = plural(live.length, t('{n} item'), t('{n} items'));
   setText($('#stack-note'), images < live.length
     ? t('A stack you put together: {items}, from {images} with their versions. In the library, a single card.', { items, images: plural(images, t('{n} image'), t('{n} images')) })
     : t('A stack you put together: {items}. In the library, a single card.', { items }));
   $('#stack-leave').title = video ? t('This video leaves the stack') : t('This image leaves the stack with all its versions');
-  if (video) {
-    setText($('#stack-count'), number(live.length));
-    const list = $('#stack-list'), shape = JSON.stringify([viewer.id, live]);
-    if (list.dataset.shape !== shape) {
-      list.dataset.shape = shape;
-      const numbers = currentNumbers();
-      list.replaceChildren(h('div', { class: 'timeline' }, [...live].sort((a, b) => a.created - b.created).map(node => versionNode(node, numbers))));
-    }
-  }
 }
 $('#stack-leave').onclick = async () => {
   const item = shownItem(); if (!item) return;
@@ -3499,6 +3498,9 @@ function renderInfo() {
     [t('Size'), `${item.width} × ${item.height}`],
     [t('Created'), dateTime(item.created)],
   ];
+  // The file, as a video's details say it: its format and how large it is.
+  const fileType = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' }[item.mime] || String(item.mime || '').replace(/^image\//, '').toUpperCase();
+  if (Number.isFinite(item.bytes)) rows.push([t('File'), [fileType, fileSize(item.bytes)].filter(Boolean).join(' · ')]);
   if (frame) rows.push([t('Position in the video'), `frame ${((frame.frame ?? 0) + 1).toLocaleString(locale)} · ${timecode(frame.time)}`]);
   if (!imported && item.options) {
     rows.push([t('Model'), model?.label || o.model], [t('Quality'), [...QUALITY, ...QUALITY_EXTENDED].find(([v]) => v === o.quality)?.[1] || o.quality]);
@@ -3507,7 +3509,9 @@ function renderInfo() {
     // The GPU saves a JPEG or WebP at the quality the request had (Settings › GPU for a PNG turned into a JPEG), and
     // Converter para JPEG at the one it was converted at.
     const lossy = (gpu || !!item.converted) && ['jpeg', 'webp'].includes(o.format) && Number.isFinite(o.compression);
-    rows.push([t('Format'), lossy ? t('{format}, quality {quality}', { format: String(o.format).toUpperCase(), quality: number(o.compression) }) : String(o.format || '').toUpperCase()]);
+    // The File row above already names the format; this one stays for the quality a JPEG or WebP was saved at.
+    if (lossy) rows.push([t('Format'), t('{format}, quality {quality}', { format: String(o.format).toUpperCase(), quality: number(o.compression) })]);
+    else if (!Number.isFinite(item.bytes)) rows.push([t('Format'), String(o.format || '').toUpperCase()]);
     if (o.thinking && o.thinking !== 'off') rows.push([t('Planning'), gpu ? (item.planning_skipped ? t('MiniMax\'s expander failed, made with the prompt as written') : t('MiniMax\'s expander'))
       : `${THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking}${PLANNING_SKIPPED[item.planning_skipped] ? `: ${PLANNING_SKIPPED[item.planning_skipped]}` : ''}`]);
     if (gpu) rows.push(...gpuPictureRows(o, item.made));
@@ -3523,7 +3527,7 @@ function renderInfo() {
   // Converter para JPEG: what the file was before.
   const converted = item.converted;
   if (converted) rows.push([t('Converted'), t('From {format} ({size}) to JPEG at quality {quality}, on {date}', { format: String(converted.from || 'png').toUpperCase(),
-    size: megabytes(converted.bytes || 0), quality: number(converted.quality || 0), date: dateTime(converted.at) })]);
+    size: fileSize(converted.bytes || 0), quality: number(converted.quality || 0), date: dateTime(converted.at) })]);
   $('#info-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 /** Converter para JPEG: a picture (not a video) that is a PNG or WebP with no transparent background. */
@@ -3538,9 +3542,9 @@ $('#convert-jpeg').onclick = async () => {
   toast(t('Converting to JPEG…'));
   try {
     const result = await api('convert-jpeg', { id: item.id });
-    if (viewer.item?.id === item.id) { viewer.item = { ...viewer.item, ...result.image }; renderInfo(); }
+    if (viewer.item?.id === item.id) { viewer.item = { ...viewer.item, ...result.image, bytes: result.after }; renderInfo(); }
     refreshAfterJobs();
-    toast(t('Converted to JPEG: {before} became {after}.', { before: megabytes(result.before), after: megabytes(result.after) }));
+    toast(t('Converted to JPEG: {before} became {after}.', { before: fileSize(result.before), after: fileSize(result.after) }));
   } catch (e) { toast(e.message, { tone: 'error' }); }
   finally { button.disabled = false; }
 };
@@ -4653,7 +4657,7 @@ function adoptUpload(upload) {
   viewer.item = { ...upload.image, src: upload.src, upload };
   viewer.id = upload.image.id;
   history.replaceState(history.state, '', `#v/${upload.image.id}`);
-  renderViewerHeader(); renderVideoPanel(); loadFrames();
+  renderViewerHeader(); renderVideoPanel(); loadFrames(); refreshLineage();
   toast(t('Video saved to the gallery.'));
 }
 
@@ -4897,21 +4901,45 @@ function videoKey(e) {
   e.preventDefault(); run();
 }
 
-// Inspector: details, frame rate and upload progress
+// Inspector, laid out as an image's: the frame on screen and its tools on top (where an image has its edit), then the
+// prompt, the buttons and the details, then the frame rate and the upload progress.
 function renderVideoPanel() {
   const item = viewer.item; if (!isVideo(item)) return;
+  const saved = !!item.id && !item.local;
+  // A video made on the GPU keeps the prompt it was asked with; one sent from the computer says so, as an imported image does.
+  const prompt = item.prompt || '';
+  setText($('#video-info-prompt'), prompt || t('Video imported from the computer.'));
+  $('#video-info-prompt').classList.toggle('empty', !prompt);
+  $('#video-info-copy').hidden = !prompt;
+  $('#video-reuse').hidden = !prompt || !saved;
+  $('#video-from').hidden = !saved;
+  // The first rows are those of an image (type, size, date, file), then what only a video has, then how the GPU made it.
   const format = item.format || (item.mime === 'video/webm' ? 'WebM' : 'MP4');
-  const rows = [[t('Duration'), timecode(player.duration || item.duration)], [t('Resolution'), `${item.width} × ${item.height}`], ['Frames', number(player.frames)],
-    [t('File'), `${format} · ${megabytes(item.size || 0)}`]];
-  if (!item.local) rows.push([t('Sent'), dateTime(item.created)]);
+  const made = item.generated ? gpuUi.rows({ options: item.options || {}, inputs: [] }) : [];
+  const kind = made.find(([k]) => k === t('Kind'))?.[1];
+  const rows = [[t('Type'), kind || t('Video')], [t('Size'), `${item.width} × ${item.height}`]];
+  if (!item.local) rows.push([t('Created', { ctx: 'video' }), dateTime(item.created)]);
+  rows.push([t('File'), `${format} · ${fileSize(item.size || 0)}`], [t('Duration'), timecode(player.duration || item.duration)], ['Frames', number(player.frames)]);
+  // The length asked for is the duration above, and the kind is the type.
+  rows.push(...made.filter(([k]) => k !== t('Kind') && k !== t('Length')));
+  const seed = item.seed ?? item.options?.seed;
+  if (item.generated && seed !== null && seed !== undefined) rows.push([t('Seed'), String(seed)]);
   $('#video-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
-  $('#video-from-part').hidden = !item.id || !!item.local;
   const rates = [...new Set([player.fps, ...(player.detected ? [player.detected] : []), ...COMMON_RATES.map(snapFps)])].sort((a, b) => a - b);
   fillSelect($('#video-fps'), rates.map(rate => [String(rate), `${fpsLabel(rate)}${rate === player.detected ? (player.fpsSource === 'manual' ? ' (detectado)' : '') : ''}`]), String(player.fps));
   $('#video-fps-hint').textContent = { file: t('Read from the file.'), measured: t('Measured in the browser.'), manual: t('Chosen by you. Go back to the detected value if frames skip or repeat.') }[player.fpsSource]
     || t('Could not detect it; using 30. If the arrows skip or repeat frames, choose the right rate.');
   renderUploadBox();
 }
+$('#video-info-copy').onclick = async () => { try { await navigator.clipboard.writeText(viewer.item?.prompt || ''); toast(t('Prompt copied.')); } catch { toast(t('Could not copy.'), { tone: 'error' }); } };
+// Usar prompt of a video made on the GPU: the video window with its prompt and options, as the request's own Usar prompt.
+// Its seed stays behind (a new video, not the same one again), and so do the pictures it started from.
+$('#video-reuse').onclick = () => {
+  const item = viewer.item; if (!isVideo(item) || !item.prompt) return;
+  const { seed: _, ...options } = item.options || {};
+  useJobPrompt({ kind: 'video', prompt: item.prompt, options, inputs: [] });
+  if (item.parent_ids?.length) toast(t('Prompt and options copied. The references were not copied.'));
+};
 $('#video-fps').onchange = () => {
   const time = currentFrame() / player.fps;
   Object.assign(player, { fps: Number($('#video-fps').value), fpsSource: Number($('#video-fps').value) === player.detected ? 'file' : 'manual' });

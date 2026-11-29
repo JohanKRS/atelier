@@ -575,13 +575,20 @@ final class Vault
         return $this->decode($r, $key);
     }
 
-    /** An item for the viewer. A frame whose video is in the trash or was deleted no longer links back to it. */
+    /**
+     * An item for the viewer. A frame whose video is in the trash or was deleted no longer links back to it. A picture
+     * says how large its file is (`bytes`), read from the size of its sealed file, as a video's `size` says for a video.
+     */
     public function detail(string $id, string $key): array
     {
         $item = $this->image($id, $key);
         if (is_string($item['source']['video_id'] ?? null)) {
             $q = $this->db->prepare('SELECT 1 FROM images WHERE id=? AND user_id=? AND deleted IS NULL'); $q->execute([$item['source']['video_id'], $this->owner()]);
             if (!$q->fetchColumn()) $item['source']['video_id'] = null;
+        }
+        if (($item['kind'] ?? 'image') !== 'video') {
+            $sealed = @filesize("$this->dir/blobs/$id-full.enc");
+            if (is_int($sealed)) $item['bytes'] = Crypto::plainLength($sealed);
         }
         return $item;
     }

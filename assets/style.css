@@ -826,8 +826,7 @@ button.vnode:hover { background: var(--hover); }
 .cover-bar[hidden] { display: none; }
 .cover-bar .hint { margin: 0; }
 .cover-bar .btn { align-self: flex-start; }
-/* A stack made by hand: the items of a video's stack sit above its frames; the bar takes an image out or undoes it. */
-.stack-list { flex: none; max-height: 38%; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+/* A stack made by hand: the bar under the list takes an item out or undoes it. */
 .stack-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .stack-bar .stack-actions .btn { align-self: auto; }
 /* A hidden item (out of the library, in the Ocultas filter), among the versions or the items of a stack. */
@@ -842,23 +841,34 @@ button.vnode:hover { background: var(--hover); }
 #stage-video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; border-radius: 4px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
 .stage-frame.zoomed #stage-video { border-radius: 0; box-shadow: none; }
 .viewer[data-kind=video] .stage-bar { top: 12px; bottom: auto; }
-.video-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 10px; background: rgba(20,20,23,.94); border-top: 1px solid var(--line); backdrop-filter: blur(8px); }
-#video-scrub { width: 100%; margin: 0; height: 22px; accent-color: var(--accent); cursor: pointer; }
-.video-controls { display: flex; align-items: center; gap: 2px; min-width: 0; flex-wrap: wrap; row-gap: 6px; }
-.video-controls .icon-btn.play { width: 40px; height: 40px; margin: 0 4px; border-radius: 50%; background: var(--primary); color: var(--primary-ink); }
+/* The video's controls float in the margin under the video, where an image has its chips (Animar, its size), with the
+   same glass, so the video keeps the place and the size an image has (fitStage). On one line: the steps and Play, the
+   bar to drag, where it is, the speed and the sound. On a narrow stage the bar to drag takes a line of its own above
+   the rest; where the viewer stacks (phones, upright tablets) the controls are a strip right under the video. */
+.stage { container: stage / inline-size; }
+.video-bar { position: absolute; left: 16px; right: 16px; bottom: 6px; z-index: 2; max-width: 920px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 2px; padding: 3px 10px 3px 4px; border-radius: 14px; border: 1px solid var(--line-strong); background: rgba(27,27,31,.85); backdrop-filter: blur(8px); box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+.video-controls { display: contents; }
+#video-scrub { order: 1; flex: 1 1 140px; min-width: 0; width: auto; margin: 0 10px 0 8px; height: 22px; accent-color: var(--accent); cursor: pointer; }
+.video-controls :is(.video-readout, .grow, #video-rate, #video-mute) { order: 2; }
+.video-controls .grow { display: none; }
+.video-controls .icon-btn { width: 30px; height: 30px; }
+.video-controls .icon-btn.play { width: 34px; height: 34px; margin: 0 3px; border-radius: 50%; background: var(--primary); color: var(--primary-ink); }
 .video-controls .icon-btn.play:hover { background: #fff; color: var(--primary-ink); }
 .video-controls .icon-btn[aria-pressed=true] { color: var(--text-2); }
 .video-controls .icon-btn[aria-pressed=true] svg.i path { fill: none; }
-.video-readout { display: flex; flex-direction: column; margin-left: 12px; min-width: 0; font-variant-numeric: tabular-nums; line-height: 1.3; white-space: nowrap; }
-.video-readout strong { font-size: 13px; font-weight: 650; color: var(--text); }
-.video-readout span { font-size: 12px; color: var(--muted); }
+.video-readout { display: flex; flex-direction: column; margin-right: 8px; min-width: 0; font-variant-numeric: tabular-nums; line-height: 1.3; white-space: nowrap; }
+.video-readout strong { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.video-readout span { font-size: 11.5px; color: var(--muted); }
+@container stage (max-width: 720px) {
+  #video-scrub { order: -1; flex-basis: 100%; margin: 3px 6px 0; }
+  .video-controls .grow { display: block; flex: 1; }
+  .video-readout { margin: 0 0 0 8px; }
+}
 select.compact-select { width: auto; min-height: 30px; padding: 4px 26px 4px 9px; font-size: 12.5px; background-color: transparent; border-color: var(--line); }
-.frame-now { display: flex; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
-.frame-now strong { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
-.frame-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.frame-actions .btn { flex: 1 1 auto; padding: 0 12px; }
-.frame-actions .btn.primary { flex-basis: 100%; }
-.frame-actions .btn svg.i { width: 16px; height: 16px; }
+/* The frame on screen, at the top of the video's panel where an image has "Editar esta imagem": its number, its time,
+   and what can be done with it in the same grid of tools as an image's edit. */
+.frame-at { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.frame-part #frame-label { font-variant-numeric: tabular-nums; }
 .upload-box { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--bg); font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
 .upload-box[data-tone=warn] { border-color: rgba(240,192,101,.4); background: var(--warn-soft); }
 .upload-head { display: flex; align-items: flex-start; gap: 10px; }
@@ -878,6 +888,10 @@ select.compact-select { width: auto; min-height: 30px; padding: 4px 26px 4px 9px
 .frame-node .vnum { font-variant-numeric: tabular-nums; }
 .frames-empty { padding: 6px 4px; }
 #frames-list { display: flex; flex-direction: column; gap: 2px; }
+/* A video's saved frames, under its versions (or its stack): the list above and the bars below stay where an image has
+   them, and the frames take up to half the column, scrolling inside. */
+.frames-part { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; max-height: 50%; border-top: 1px solid var(--line); }
+.frames-part #frames-list { flex: 1 1 auto; min-height: 0; }
 
 /* Responsive */
 @media (max-width: 1180px) {
@@ -924,8 +938,15 @@ select.compact-select { width: auto; min-height: 30px; padding: 4px 26px 4px 9px
   .edit-foot::before { content: none; }
   .brush-bar { top: auto; bottom: 12px; }
   .brush-hint { display: none; }
-  .video-bar { padding: 6px 10px 8px; }
-  .video-readout { margin-left: 6px; }
+  /* The video's controls: a strip right under the video, the bar to drag across it and the buttons under that. */
+  .video-bar { left: 0; right: 0; bottom: 0; max-width: none; margin: 0; gap: 6px 2px; padding: 6px 10px 8px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: rgba(20,20,23,.94); box-shadow: none; }
+  #video-scrub { order: -1; flex-basis: 100%; margin: 0; }
+  .video-controls .grow { display: block; flex: 1; }
+  .video-controls .icon-btn { width: 34px; height: 34px; }
+  .video-controls .icon-btn.play { width: 40px; height: 40px; margin: 0 4px; }
+  .video-readout { margin: 0 0 0 6px; }
+  .video-readout strong { font-size: 13px; }
+  .video-readout span { font-size: 12px; }
 }
 /* A phone (app.js adds .edge and sizes the stage): the picture from one edge of the screen to the other, as tall as its
    proportions make it, and right under it a strip with its size, Comparar and Ajustar (and the brush's bar while an

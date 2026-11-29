@@ -379,16 +379,18 @@ from behind, looking at the sea') ?>"></textarea></label>
     </header>
 
     <aside class="versions" id="versions-aside" aria-label="<?= e('Versions') ?>">
-      <div class="panel-head image-only">
+      <div class="panel-head">
         <h3 id="versions-title" title="<?= e('↑ and ↓ go through the versions in the order of this list') ?>"><?= e('Versions') ?></h3>
         <div class="segmented small" role="group" aria-label="<?= e('Version view') ?>">
           <button type="button" data-versions="tree" aria-pressed="true"><span data-icon="branch"></span><?= e('Tree') ?></button>
           <button type="button" data-versions="time" aria-pressed="false"><span data-icon="clock"></span><?= e('Chronological') ?></button>
         </div>
       </div>
-      <div id="versions-list" class="versions-list image-only"></div>
-      <div class="panel-head video-only" id="stack-head" hidden><h3 title="<?= e('↑ and ↓ go through the stack\'s items') ?>"><?= e('Stack') ?></h3><span id="stack-count" class="muted"></span></div>
-      <div id="stack-list" class="versions-list stack-list video-only" hidden></div>
+      <div id="versions-list" class="versions-list"></div>
+      <div id="frames-part" class="frames-part video-only">
+        <div class="panel-head"><h3><?= e('Saved frames') ?></h3><span id="frames-count" class="muted"></span></div>
+        <div id="frames-list" class="versions-list"></div>
+      </div>
       <div id="cover-bar" class="cover-bar" hidden>
         <p id="cover-note" class="hint"></p>
         <button type="button" id="cover-toggle" class="btn secondary small"></button>
@@ -400,8 +402,6 @@ from behind, looking at the sea') ?>"></textarea></label>
           <button type="button" id="stack-undo" class="btn ghost small"><span data-icon="variations"></span><span><?= e('Undo the stack') ?></span></button>
         </div>
       </div>
-      <div class="panel-head video-only"><h3><?= e('Saved frames') ?></h3><span id="frames-count" class="muted"></span></div>
-      <div id="frames-list" class="versions-list video-only"></div>
     </aside>
 
     <div class="col-handle at-start" data-resize="side" data-target=".inspector" role="separator" aria-orientation="vertical" tabindex="0" aria-label="<?= e('Width of the edit column') ?>" title="<?= e('Drag to change the column\'s width. Double-click to go back to the default.') ?>"></div>
@@ -453,34 +453,37 @@ from behind, looking at the sea') ?>"></textarea></label>
 
     <aside class="inspector">
       <div id="video-panel" class="inspector-body video-only">
-        <section class="stack">
-          <h3><?= e('Current frame') ?></h3>
-          <p class="frame-now"><strong id="frame-label"></strong><span id="frame-at" class="muted"></span></p>
-          <div class="frame-actions">
-            <button type="button" id="frame-edit" class="btn primary"><span data-icon="pencil"></span><?= e('Edit this frame') ?></button>
-            <button type="button" id="frame-upscale" class="btn secondary"><span data-icon="upscale"></span><?= e('Upscale', ['ctx' => 'action']) ?></button>
-            <button type="button" id="frame-reference" class="btn secondary"><span data-icon="image-plus"></span><?= e('Use as reference') ?></button>
-            <button type="button" id="frame-animate" class="btn secondary"><span data-icon="video"></span><?= e('Continue as a video') ?></button>
-            <button type="button" id="frame-save" class="btn secondary"><span data-icon="camera"></span><?= e('Save to the gallery') ?></button>
-            <button type="button" id="frame-download" class="btn ghost"><span data-icon="download"></span><?= e('Download PNG') ?></button>
-          </div>
-          <p id="frame-status" class="hint" aria-live="polite"></p>
-          <p class="hint"><?= e('Comma and period move one frame; with Shift, 10. ← and → go to the previous or next item. Space plays or pauses. The mouse wheel zooms in to check details. The frame is saved at the video\'s resolution.') ?></p>
-        </section>
-        <section class="stack" id="video-from-part">
-          <h3><?= e('A new video from this one') ?></h3>
-          <p class="hint"><?= e('On the GPU: continue it, redo it following its movement, or replace a part of it.') ?></p>
-          <div><button type="button" id="video-from" class="btn secondary"><span data-icon="video"></span><?= e('Make a video from this one') ?></button></div>
-        </section>
         <section id="video-upload" class="upload-box" hidden>
           <div class="upload-head"><span id="video-upload-text" class="grow"></span><button type="button" id="video-upload-action" class="link-btn"></button></div>
           <div class="progress" aria-hidden="true"><span id="video-upload-bar"></span></div>
         </section>
-        <section class="info">
-          <h3><?= e('Video') ?></h3>
+        <section class="stack frame-part">
+          <div class="form-head"><h3 id="frame-label"></h3><span id="frame-at" class="frame-at muted"></span></div>
+          <div class="tools frame-actions" role="group" aria-label="<?= e('What to do with the frame on screen') ?>">
+            <button type="button" id="frame-edit" class="tool" title="<?= e('Edit this frame') ?>"><span data-icon="pencil"></span><span><?= e('Edit', ['ctx' => 'action']) ?></span></button>
+            <button type="button" id="frame-upscale" class="tool" title="<?= e('Upscale this frame') ?>"><span data-icon="upscale"></span><span><?= e('Upscale', ['ctx' => 'action']) ?></span></button>
+            <button type="button" id="frame-reference" class="tool" title="<?= e('Use as reference') ?>"><span data-icon="image-plus"></span><span><?= e('Reference') ?></span></button>
+            <button type="button" id="frame-animate" class="tool" title="<?= e('A video with sound that starts from this frame, made on your GPU (Colab).') ?>"><span data-icon="video"></span><span><?= e('Animate') ?></span></button>
+            <button type="button" id="frame-save" class="tool" title="<?= e('Save to the gallery') ?>"><span data-icon="camera"></span><span><?= e('Save') ?></span></button>
+            <button type="button" id="frame-download" class="tool" title="<?= e('Download PNG') ?>"><span data-icon="download"></span><span><?= e('Download') ?></span></button>
+          </div>
+          <p id="frame-status" class="hint" aria-live="polite"></p>
+        </section>
+        <section class="info" aria-label="<?= e('Details') ?>">
+          <div class="info-head">
+            <h3>Prompt</h3>
+            <span class="grow"></span>
+            <button type="button" id="video-info-copy" class="icon-btn small" data-icon="copy" title="<?= e('Copy prompt') ?>" aria-label="<?= e('Copy prompt') ?>"></button>
+          </div>
+          <p id="video-info-prompt" class="prompt-text"></p>
+          <div class="action-grid">
+            <button type="button" id="video-reuse" class="btn secondary small" hidden><span data-icon="compose"></span><?= e('Use prompt') ?></button>
+            <button type="button" id="video-from" class="btn secondary small" title="<?= e('On the GPU: continue it, redo it following its movement, or replace a part of it.') ?>"><span data-icon="video"></span><?= e('Make a video from this one') ?></button>
+          </div>
           <dl id="video-details" class="details"></dl>
           <label><?= e('Frames per second') ?><select id="video-fps"></select></label>
           <p id="video-fps-hint" class="hint"></p>
+          <p class="hint"><?= e('Comma and period move one frame; with Shift, 10. ← and → go to the previous or next item. Space plays or pauses. The mouse wheel zooms in to check details. The frame is saved at the video\'s resolution.') ?></p>
         </section>
       </div>
 

@@ -1227,6 +1227,22 @@ assert.equal(await page.locator('#video-fps-hint').textContent(), 'Lido do arqui
 await page.waitForFunction(() => /^#v\/[0-9a-f]{32}$/.test(location.hash), null, { timeout: 20000 });
 const videoId = await page.evaluate(() => location.hash.slice(3));
 assert.equal(await page.locator('#edit-panel').isHidden(), true, 'a video has no edit panel');
+// The video's page is laid out as an image's: the tools of the frame in the same grid as an image's edit tools, then the
+// prompt (here, where it came from), its buttons and the details, whose first rows are an image's, with the file's size.
+assert.equal(await page.locator('#video-panel .frame-actions .tool').count(), 6);
+await page.waitForFunction(() => [...document.querySelectorAll('#video-details dt')].map(dt => dt.textContent).slice(0, 4).join() === 'Tipo,Tamanho,Criado,Arquivo', null, { timeout: 20000 });
+assert.match(await page.locator('#video-details').innerText(), /Arquivo\s+MP4 · \d+ KB/);
+assert.equal(await page.locator('#video-info-prompt').textContent(), 'Vídeo importado do computador.');
+assert.deepEqual([await page.locator('#video-reuse').isHidden(), await page.locator('#video-from').isVisible()], [true, true]);
+// The versions column is an image's too: its title, the Árvore/Cronológico switch and the video as v1, the frames under it.
+await page.waitForFunction(id => document.querySelector('#versions-title').textContent === 'Versões' && document.querySelector('#versions-list .vnode.current')?.dataset.id === id, videoId);
+assert.equal(await page.locator('[data-versions="tree"]').isVisible(), true);
+// The video takes the place an image takes, centered in the stage, and its controls float in the margin under it.
+const videoPlace = await page.evaluate(() => {
+  const box = s => document.querySelector(s).getBoundingClientRect(), stage = box('#stage'), frame = box('#stage-frame'), bar = box('#video-bar');
+  return { center: Math.abs((frame.top + frame.bottom) / 2 - (stage.top + stage.bottom) / 2), gap: bar.top - frame.bottom, inside: bar.bottom <= stage.bottom && bar.left >= stage.left && bar.right <= stage.right };
+});
+assert.ok(videoPlace.center <= 1 && videoPlace.gap >= 4 && videoPlace.inside, `the video where an image would be (${JSON.stringify(videoPlace)})`);
 for (let i = 0; i < 7; i++) await page.keyboard.press('Period');
 await frameShown(8);
 await page.keyboard.press('Shift+Period');
@@ -1489,11 +1505,17 @@ assert.equal(await page.locator('#stack-bar').isVisible(), true);
 assert.match(await page.locator('#stack-note').textContent(), /3 itens/);
 assert.equal(await page.locator('#versions-list .tree > ol').count(), 3, 'each image of the stack is a tree of its own');
 await shot('stack-viewer.png');
-// The video of the stack: its items show above its frames, and ↑ and ↓ go through them.
+// The video of the stack: the same column as for its images (the stack as a tree, the same bars under it), with the
+// video's frames between them; ↑ and ↓ go through the stack in the order of the list.
+const stackColumn = () => page.evaluate(() => [...document.querySelectorAll('#versions-aside > :not([hidden])')].filter(el => el.offsetParent)
+  .map(el => el.id || el.className).join());
+const imageColumn = await stackColumn();
 await page.locator(`#versions-list button.vnode[data-id="${videoId}"]`).click();
 await page.locator('#viewer[open][data-kind=video]').waitFor();
-await page.waitForFunction(() => !document.querySelector('#stack-list').hidden && document.querySelectorAll('#stack-list button.vnode').length === 3);
-assert.equal(await page.locator('#stack-list .vnode.current').getAttribute('data-id'), videoId);
+await page.waitForFunction(() => document.querySelector('#versions-title').textContent === 'Pilha' && document.querySelectorAll('#versions-list button.vnode').length === 3);
+assert.equal(await page.locator('#versions-list .vnode.current').getAttribute('data-id'), videoId);
+assert.equal(await page.locator('#versions-list .tree > ol').count(), 3, 'the video sees the stack as its images do');
+assert.equal(await stackColumn(), imageColumn.replace('versions-list,', 'versions-list,frames-part,'), 'the same column, with the frames added');
 await page.keyboard.press('ArrowDown');
 await page.locator('#viewer[open]:not([data-kind=video])').waitFor({ timeout: 10000 });
 // Ocultar in the viewer: grouped, the whole stack goes, and the viewer goes on to the next item of the library.
@@ -2149,6 +2171,12 @@ await page.goto(`${base}/#v/${pngPicture.id}`);
 await page.locator('#viewer[open]').waitFor();
 await page.locator('#convert-jpeg').waitFor();
 assert.equal(await page.locator('#convert-jpeg').innerText(), 'Converter para JPEG');
+// The details say what the file is and how large it is, as a video's do: the size of the file the library serves.
+const fileBytes = id => page.evaluate(async id => [(await (await fetch(`index.php?action=image&id=${id}`)).arrayBuffer()).byteLength,
+  (await (await fetch(`index.php?action=detail&id=${id}`)).json()).image.bytes], id);
+const [pngServed, pngBytes] = await fileBytes(pngPicture.id);
+assert.equal(pngBytes, pngServed, 'the details count the bytes of the file');
+assert.match(await page.locator('#info-details').innerText(), /^Arquivo\s+PNG · [\d,]+ (KB|MB)$/m);
 await page.locator('#convert-jpeg').click();
 await page.locator('#confirm-dialog[open]').waitFor();
 assert.equal(await page.locator('#confirm-title').innerText(), 'Converter para JPEG?');
@@ -2156,7 +2184,10 @@ assert.match(await page.locator('#confirm-message').innerText(), /^Esta imagem v
 await page.locator('#confirm-yes').click();
 await page.waitForFunction(() => /^Convertida para JPEG: .+ viraram .+\.$/.test(document.querySelector('#toast-text').textContent), null, { timeout: 20000 });
 await page.locator('#info-details dt', { hasText: /^Convertida$/ }).waitFor();
-assert.match(await page.locator('#info-details').innerText(), /De PNG \([\d,]+ MB\) para JPEG com qualidade 85, em /);
+assert.match(await page.locator('#info-details').innerText(), /De PNG \([\d,]+ (KB|MB)\) para JPEG com qualidade 85, em /);
+assert.match(await page.locator('#info-details').innerText(), /^Arquivo\s+JPEG · [\d,]+ (KB|MB)$/m);
+const [jpegServed, jpegBytes] = await fileBytes(pngPicture.id);
+assert.ok(jpegBytes === jpegServed && jpegBytes < pngBytes, 'and then those of the JPEG');
 assert.ok(await page.locator('#convert-jpeg').isHidden(), 'and then there is nothing more to convert');
 const convertedFile = await page.evaluate(async id => { const r = await fetch(`index.php?action=image&id=${id}`); return [r.headers.get('Content-Type'), (await r.arrayBuffer()).byteLength]; }, pngPicture.id);
 assert.equal(convertedFile[0], 'image/jpeg', 'the library serves the JPEG');
