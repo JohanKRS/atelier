@@ -520,7 +520,32 @@ assert.equal(await page.locator('#story-usage-dialog').evaluate(el => el.scrollW
 await shot('stories-usage-phone.png');
 await page.locator('#story-usage-dialog [data-close=story-usage-dialog]').click();
 await page.locator('.story-tabs button', { hasText: 'Sumário' }).click();
+// A tablet held upright: the text across the whole width and, under it, the contents on the left and the writer on the
+// right, with no tabs; the chapter's buttons in view. (Beside the other two panes the text was a narrow strip, and
+// Tela cheia was past its edge.)
+const box = selector => page.evaluate(s => { const e = document.querySelector(s), b = e?.getBoundingClientRect(); return e?.checkVisibility() ? { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom) } : null; }, selector);
+for (const [width, height] of [[1024, 1366], [820, 1180]]) {
+  await page.setViewportSize({ width, height });
+  const [tabs, side, doc, chat, read] = [await box('.story-tabs'), await box('#story-side'), await box('#story-doc'), await box('#story-chat'), await box('.doc-read')];
+  const where = JSON.stringify({ width, side, doc, chat, read });
+  assert.equal(tabs, null, `no tabs on a tablet standing up (${width}px)`);
+  assert.ok(doc.left === 0 && doc.right === width && doc.bottom <= side.top && doc.bottom - doc.top > height / 2, `the text goes across the whole width, over the rest (${where})`);
+  assert.ok(side.top === chat.top && side.left === 0 && side.right <= chat.left && chat.right === width && chat.bottom === height, `the contents and the writer side by side under the text (${where})`);
+  assert.ok(read.left >= doc.left && read.right <= doc.right && read.bottom <= doc.bottom, `Tela cheia in view (${where})`);
+  assert.equal(await noOverflow(), true);
+  if (width === 1024) await shot('stories-tablet-standing.png');
+}
+// Lying down, a narrow window keeps the three columns, and the chapter's buttons turn into icons rather than go past the
+// edge of the text.
+await page.setViewportSize({ width: 1024, height: 768 });
+{
+  const [doc, read] = [await box('#story-doc'), await box('.doc-read')];
+  assert.ok(doc.left > 0 && doc.right < 1024 && read.right <= doc.right, `three columns, Tela cheia in view (${JSON.stringify({ doc, read })})`);
+  assert.equal(await page.locator('.doc-read > span').isVisible(), false, 'as an icon');
+  assert.equal(await page.locator('#story-doc').evaluate(el => el.scrollWidth <= el.clientWidth), true, 'nothing goes past the edge of the text');
+}
 await page.setViewportSize({ width: 1440, height: 900 });
+assert.equal(await page.locator('.doc-read > span').isVisible(), true, 'with room, the buttons have their names');
 
 // Downloading, and the list
 await page.locator('.side-head [aria-label=Baixar]').click();

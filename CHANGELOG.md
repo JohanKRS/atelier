@@ -4,6 +4,13 @@ What changed in each version of Atelier. Versions follow [Semantic Versioning](h
 
 To update an install, replace the app files with the ones from the new zip and keep `config.php`, `data-dir.php` (if present) and the data folder.
 
+## [Unreleased]
+
+### Stories and Visual Novel
+
+- **On a tablet held upright, a story's text goes across the whole screen**, and the contents and the writer sit side by side under it, as on a picture's page on an upright tablet. With three columns side by side, the text was a narrow strip and **Full screen** was past its edge, out of view. A story with nothing written yet gives the writer the room the text doesn't use. Phones keep their tabs, and computers and tablets lying down keep the three columns.
+- **A chapter's buttons stay in view in a narrow column** (a small window, or a tablet lying down): when their names don't fit, **Illustrate**, **Edit** and **Full screen** show as icons, as on a phone, instead of going past the edge of the text.
+
 ## [1.7.0] - 2026-11-26
 
 ### Pictures on the GPU

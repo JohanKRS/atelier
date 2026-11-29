@@ -13,6 +13,10 @@ export function createStories(ctx) {
   const listOf = names => names.length > 1 ? t('{names} and {last}', { names: names.slice(0, -1).join(', '), last: names.at(-1) }) : names[0] || '';
   const fill = (el, ...children) => el.replaceChildren(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
   const ACTIVE = new Set(['queued', 'running', 'cancelling']);
+  // A phone shows one part of the story at a time, in tabs; a tablet held upright shows them all, the text across the
+  // top and the contents and the writer under it (style.css has the same conditions).
+  const UPRIGHT = '(orientation: portrait) and (min-width: 700px) and (max-width: 1180px)';
+  const tabbed = () => matchMedia('(max-width: 920px)').matches && !matchMedia(UPRIGHT).matches;
   const MAX_ATTACHED = 6; // gallery images with one message (Writer::MAX_ATTACHED)
   // inbox: messages sent while the writer works, waiting for its next step. started: turns this page asked to run.
   // kind: what the section lists, stories or visual novel projects (a story of kind vn, worked on by vn.js).
@@ -970,7 +974,7 @@ export function createStories(ctx) {
     }, Math.max(5, seconds) * 1000);
   }
   function notifyDone() {
-    if (st.tab !== 'doc' && window.matchMedia('(max-width: 920px)').matches) toast(t('The writer finished.'), { action: { label: t('Read'), run: () => { st.tab = 'doc'; $('#story').dataset.tab = 'doc'; $$tabs(); } } });
+    if (st.tab !== 'doc' && tabbed()) toast(t('The writer finished.'), { action: { label: t('Read'), run: () => { st.tab = 'doc'; $('#story').dataset.tab = 'doc'; $$tabs(); } } });
   }
 
   // ---------------------------------------------------------------------------------------------------------------
