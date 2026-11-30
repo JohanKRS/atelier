@@ -119,7 +119,8 @@ owner = Session()
 request = owner.request
 state = request('state')[1]
 if not state['initialized']:
-    check(request('setup', {'name': 'dono', 'password': 'test-password-long-enough', 'token': setup_token})[0] == 200, 'a fresh instance gets its first account')
+    password = 'test-password-long-enough'
+    check(request('setup', {'name': 'dono', 'password': password, 'token': setup_token})[0] == 200, 'a fresh instance gets its first account')
 else:
     password = os.environ.get('TEST_PASSWORD', 'new-test-password-long-enough')
     check(request('login', {'name': 'dono', 'password': password})[0] == 200, 'the owner signs in')
@@ -565,6 +566,44 @@ for ended in request('jobs&scope=history')[1]['jobs']:
     if ended.get('kind') == '3d':
         request('dismiss', {'id': ended['id']})
 check(request('library&origin=3d')[1]['items'] == [], 'the 3D models made here leave the library')
+
+# One GPU for two accounts: a new account made with "Use my GPU too" sends its GPU requests to the owner's notebook,
+# which makes them with the owner's token and sends them to that account's library. The owner sees neither; saying no
+# stops it at once.
+code, made_user = request('user-create', {'name': 'convidado', 'password': 'guest-password-long-enough', 'copy_api_key': False, 'share_gpu': True})
+check(code == 201, 'an account is made with Use my GPU too')
+guest = Session()
+guest.request('state')
+check(guest.request('login', {'name': 'convidado', 'password': 'guest-password-long-enough'})[0] == 200, 'the new account signs in')
+seen = guest.request('gpu')[1]
+check(seen['token'] is None and [(s['name'], s['state']) for s in seen['shared']] == [('dono', 'on')], 'it uses the owner\'s GPU from the start, without a token of its own')
+check(('convidado', True, 'on') in [(o['name'], o['on'], o['state']) for o in request('gpu')[1]['shares']], 'the owner sees that it uses this GPU')
+shared_video = new_id()
+check(guest.request('video-create', {'id': shared_video, 'prompt': 'A kite over the dunes', 'label': 'Pipa', 'options': {'seconds': 5}})[0] == 201, 'the account asks for a video')
+code, hello_shared = gpu('hello', {}, token=token)
+check(code == 200 and hello_shared['account'] == 'dono' and hello_shared['shared'] == ['convidado'] and 'h3' in hello_shared['queued'],
+      'the worker learns that it also works for that account, and what waits there')
+run = Run(token, max_jobs=1)
+check(run.wait() == 'done', 'the owner\'s worker makes the account\'s video')
+done = job(guest, shared_video)
+check(done['status'] == 'completed' and len(done['image_ids']) == 1, 'the account\'s request is completed')
+item = guest.request('detail&id=' + done['image_ids'][0])[1]['image']
+check(item['kind'] == 'video' and item['title'] == 'Pipa' and item['prompt'] == 'A kite over the dunes', 'the video is in the account\'s own library, with its prompt')
+check(job(owner, shared_video) is None and request('detail&id=' + done['image_ids'][0])[0] == 404, 'the owner sees neither the request nor the video')
+run = Run(token)
+until(lambda: (guest.request('gpu')[1]['worker'] or {}).get('host') == 'dono', 30, 'the account to see the owner\'s notebook as its GPU')
+check(guest.request('gpu-share-answer', {'host': seen['shared'][0]['host'], 'use': False})[1]['worker'] is None, 'saying no, the account no longer sees that GPU')
+check([o['state'] for o in request('gpu')[1]['shares'] if o['name'] == 'convidado'] == ['off'], 'and the owner sees the no')
+waiting = new_id()
+guest.request('video-create', {'id': waiting, 'prompt': 'Never made here', 'options': {'seconds': 5}})
+time.sleep(4)
+check(job(guest, waiting)['status'] == 'queued', 'the notebook that is on takes no more of its requests')
+request('gpu-stop', {})
+check(run.wait() == 'asked', 'the owner turns the notebook off')
+guest.request('cancel', {'id': waiting})
+check(guest.request('gpu-share-answer', {'host': seen['shared'][0]['host'], 'use': True})[1]['shared'][0]['state'] == 'on', 'yes again works again')
+check(request('gpu-share', {'user': made_user['user']['id'], 'on': False})[0] == 200 and guest.request('gpu')[1]['shared'] == [], 'the owner can stop sharing')
+check(request('user-delete', {'id': made_user['user']['id'], 'password': password})[0] == 200, 'the account is deleted')
 
 # Turning off: from the page, when idle, and when the token is revoked.
 run = Run(token)

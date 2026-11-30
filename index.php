@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__.'/app/bootstrap.php';
-use Studio\{Auth,Vault,OpenAI,Jobs,Users,HttpError,Stories,Writer,Images,Gemini,Catalog,Gpu};
+use Studio\{Auth,Vault,OpenAI,Jobs,Users,HttpError,Stories,Writer,Images,Gemini,Catalog,Gpu,GpuShares};
 use function Studio\t;
 Studio\headers();
 $action=(string)($_GET['action']??'');
@@ -340,10 +340,11 @@ try {
         Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php','user'=>$users->summary($users->find($auth->user()['id']))]);
     }
     // The GPU worker (a notebook on a GPU, such as Google Colab): its token, shown once, how it is, when it turns itself
-    // off, a request to turn it off now, how it saves the pictures, and the LoRAs of its image models.
+    // off, a request to turn it off now, how it saves the pictures, the LoRAs of its image models, and sharing it.
     if (str_starts_with($action,'gpu')) {
         $gpu=new Gpu($vault,$config);
-        if ($action==='gpu') Studio\json($gpu->status());
+        // The GPU's page polls this while GPU requests wait: a yes given to another account's GPU follows its new token.
+        if ($action==='gpu') { try { (new GpuShares($vault))->prepare($auth->user()['id'],$key); } catch (\Throwable $e) { Studio\logFailure($e); } Studio\json($gpu->status()); }
         if ($action==='gpu-token') { $token=$gpu->issueToken($auth->user()['id'],$key); Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure)]+$gpu->status()); }
         if ($action==='gpu-revoke') { $gpu->revokeToken($auth->user()['id']); Studio\json($gpu->status()); }
         if ($action==='gpu-stop') { $gpu->requestStop(); Studio\json($gpu->status()); }
@@ -354,6 +355,9 @@ try {
         if ($action==='gpu-loras') Studio\json(['loras'=>$gpu->loras($key)]);
         if ($action==='gpu-lora') Studio\json(['loras'=>$gpu->saveLora($input,$key)]);
         if ($action==='gpu-lora-delete') Studio\json(['loras'=>$gpu->deleteLora((string)($input['id']??''),$key)]);
+        // Sharing: this account offers its GPU to another one or stops offering it, and answers another account's offer.
+        if ($action==='gpu-share') { (new GpuShares($vault))->offer($auth->user()['id'],(string)($input['user']??''),($input['on']??false)===true); Studio\json($gpu->status()); }
+        if ($action==='gpu-share-answer') { (new GpuShares($vault))->answer($auth->user()['id'],$key,(string)($input['host']??''),($input['use']??false)===true); Studio\json($gpu->status()); }
     }
     if ($action==='mcp-revoke') { $users->revokeToken($auth->user()['id']); Studio\json(['user'=>$users->summary($users->find($auth->user()['id']))]); }
     // Whether this account lets an administrator give it a new password (and so open it). Its own choice only.
@@ -368,6 +372,8 @@ try {
         if ($created['admin']) $auth->prepare($key);
         $copyKey=!empty($input['copy_api_key']) ? $vault->apiKey($key) : '';
         if ($copyKey!=='') { $vault->useOwner($created['id']); $vault->setApiKey($copyKey,$newKey); $vault->useOwner($auth->user()['id']); sodium_memzero($copyKey); }
+        // "Use my GPU too": the new account takes this account's GPU, as if it had said yes (it can say no later).
+        if (!empty($input['share_gpu'])) (new GpuShares($vault))->give($auth->user()['id'],$created['id'],$newKey);
         $token=!empty($input['mcp']) ? $users->issueToken($created['id'],$newKey) : null;
         sodium_memzero($newKey);
         Studio\json(['user'=>$users->summary($users->find($created['id'])),'token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php'],201);

@@ -80,14 +80,20 @@ export function createGpu(ctx) {
     // The last notebook stopped at once because Colab gave it a smaller GPU than its models need: an A100 or G4 for videos
     // and pictures, a T4 or L4 for voices and music.
     if (!w && s.last?.why === 'gpu') return { on: false, wrong: true, text: t('The notebook turned itself off: Colab gave it a GPU too small for the models{gpu}. Videos, pictures and 3D meshes need an A100 or G4; voices, music and 3D splats run on a T4 or L4 too. In Colab choose Runtime › Change runtime type and run it again; if it keeps giving another GPU, those are busy, so try another one or again later.', { gpu: gpuName(s.last) ? ` (${gpuName(s.last)})` : '' }) };
-    if (!w) return { on: false, text: s.token ? t('The GPU is off. Requests wait until you turn it on in Colab.') : t('The GPU is not set up yet. Open Settings › GPU.') };
+    if (!w) {
+      // Without a notebook of its own, the account may use the GPU another account shares with it.
+      const using = (s.shared || []).filter(x => x.state === 'on' || x.state === 'waiting'), asked = (s.shared || []).find(x => x.state === 'ask');
+      return { on: false, text: s.token ? t('The GPU is off. Requests wait until you turn it on in Colab.')
+        : using.length ? t('{name}\'s GPU is off. Your requests wait until it is turned on in Colab.', { name: using.map(x => x.name).join(', ') })
+        : asked ? t('{name} shares their GPU with you: say yes in Settings › GPU.', { name: asked.name }) : t('The GPU is not set up yet. Open Settings › GPU.') };
+    }
     const off = w.phase === 'ready' && w.off_at ? t('turns off at {time} without requests', { time: new Date(w.off_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }) : '';
     // A T4 or L4 makes the voices and the songs that fit it; the videos and pictures wait for an A100 or G4.
     // A worker with the 3D models (1.4) also makes the splats there; the meshes wait with the videos and pictures.
     const small = Array.isArray(w.engines) && w.engines.some(e => e !== 'edit') && !w.engines.includes('h3') && !w.engines.includes('h3-image');
     const only = !small ? '' : w.engines.some(e => e === 'idol' || e === 'triposplat')
       ? t('voices, music and 3D splats only: videos, pictures and 3D meshes wait for an A100 or G4') : t('voices and music only: videos and pictures wait for an A100 or G4');
-    return { on: true, text: [gpuName(w), phaseLine(w), only, w.stopping ? t('turning off') : off].filter(Boolean).join(' · ') };
+    return { on: true, text: [w.host ? t('{name}\'s GPU', { name: w.host }) : '', gpuName(w), phaseLine(w), only, w.stopping ? t('turning off') : off].filter(Boolean).join(' · ') };
   }
 
   /** Asks the server how the GPU is. A call while another one is on its way waits for that one's answer. */
@@ -128,15 +134,16 @@ export function createGpu(ctx) {
     const status = gpu.status; if (!status) return;
     const w = worker(), s = summary(), card = $('#gpu-card');
     card.classList.toggle('on', !!w);
-    $('#gpu-state').textContent = w ? t('On: {gpu}', { gpu: gpuName(w) || 'GPU' }) : t('Off');
+    $('#gpu-state').textContent = !w ? t('Off') : w.host ? t('{name}\'s GPU is on: {gpu}', { name: w.host, gpu: gpuName(w) || 'GPU' }) : t('On: {gpu}', { gpu: gpuName(w) || 'GPU' });
     const lines = w ? [phaseLine(w)] : [s.text];
+    if (w?.host) lines.push(t('Shared by {name}: only they can turn it off or change when it turns off by itself.', { name: w.host }));
     if (w?.phase === 'ready' && w.off_at) lines.push(t('It turns off by itself at {time} if no request comes.', { time: new Date(w.off_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
     if (w?.stopping) lines.push(t('Turning off: it finishes what it is making first.'));
     if (status.queued || status.running) lines.push(t('{queued} waiting, {running} being made.', { queued: number(status.queued), running: number(status.running) }));
     if (w?.started) lines.push(t('On since {time}.', { time: dateTime(w.started) }));
-    $('#gpu-detail').textContent = lines.filter(Boolean).join(' ');
+    $('#gpu-detail').textContent = lines.filter(Boolean).map(l => /[.!?:…]$/.test(l) ? l : `${l}.`).join(' ');
     $('#gpu-detail').classList.toggle('warn', !!s.wrong);
-    $('#gpu-stop').hidden = !w || !!w.stopping;
+    $('#gpu-stop').hidden = !w || !!w.stopping || !!w.host;
     $('#gpu-notebook').href = status.notebook;
     const token = status.token;
     $('#gpu-token-status').textContent = token ? t('Active token, made on {created}. {used}', { created: dateTime(token.created), used: token.used ? t('Last used on {used}.', { used: dateTime(token.used) }) : t('Not used yet.') }) : t('No token yet: make one to connect the notebook.');
@@ -150,7 +157,63 @@ export function createGpu(ctx) {
     if (pictures.range) { quality.min = String(pictures.range[0]); quality.max = String(pictures.range[1]); }
     if (document.activeElement !== quality) { quality.value = String(pictures.quality); $('#gpu-quality-value').textContent = number(pictures.quality); }
     $('#gpu-license').textContent = [engine()?.license, ...Object.values(status.image_engines || {}).map(e => e.license)].filter(Boolean).join(' ');
+    renderShares(status);
     renderLoras();
+  }
+
+  // Sharing the GPU: the users this account's notebook also works for, and the GPUs other users share with this one ----------
+
+  /** How a user this GPU is offered to stands, in a few words. */
+  function offerState(o) {
+    return { on: t('Uses this GPU'), ask: t('Waiting for them to say yes in their Settings › GPU'), off: t('Said no for now'), waiting: t('Said yes: it starts after their next visit') }[o.state] || t('Not shared');
+  }
+  /** The same for a GPU shared with this account. */
+  function sharedState(s) {
+    return { on: t('Shares their GPU with you, and your GPU requests go there too.'), ask: t('Shares their GPU with you. Say yes to send your GPU requests there too.'),
+      off: t('Shares their GPU with you. You chose not to use it.'), waiting: t('You said yes: it starts once their notebook is on.') }[s.state] || '';
+  }
+  function renderShares(status) {
+    const offers = status.shares || [], shared = status.shared || [];
+    $('#gpu-share-card').hidden = !offers.length;
+    redraw($('#gpu-share-list'), offers.map(o => {
+      const box = h('input', { type: 'checkbox', checked: o.on, 'data-key': o.id, 'aria-label': t('Share this GPU with {name}', { name: o.name }), onchange: () => offer(o, box) });
+      return h('li', { class: 'gpu-share-row' },
+        h('div', { class: 'gpu-share-text' }, h('strong', {}, o.name), h('span', { class: 'hint' }, o.on ? offerState(o) : t('Not shared'))),
+        h('label', { class: 'switch' }, box, h('span', { class: 'switch-track', 'aria-hidden': 'true' })));
+    }));
+    const note = $('#gpu-share-note');
+    note.hidden = !!status.token || !offers.some(o => o.on);
+    note.textContent = t('Make a worker token first: without one your notebook can\'t take anyone\'s requests.');
+    $('#gpu-shared-card').hidden = !shared.length;
+    redraw($('#gpu-shared-list'), shared.map(s => {
+      const using = s.state === 'on' || s.state === 'waiting';
+      return h('li', { class: 'gpu-share-row' },
+        h('div', { class: 'gpu-share-text' }, h('strong', {}, s.name), h('span', { class: 'hint' }, sharedState(s))),
+        h('button', { type: 'button', class: using ? 'btn ghost small' : 'btn primary small', 'data-key': s.host, onclick: () => answer(s, !using) }, using ? t('Stop using') : t('Use it')));
+    }));
+  }
+  /** A list drawn again (the page asks every few seconds), with the focus kept on the same row's control. */
+  function redraw(list, rows) {
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    list.replaceChildren(...rows);
+    if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+  }
+  async function offer(o, box) {
+    box.disabled = true;
+    try {
+      gpu.status = await api('gpu-share', { user: o.id, on: box.checked });
+      toast(box.checked ? t('{name} can now use this GPU once they say yes.', { name: o.name }) : t('{name} no longer uses this GPU.', { name: o.name }));
+    } catch (err) { box.checked = !box.checked; toast(err.message, { tone: 'error' }); }
+    finally { box.disabled = false; render(); }
+  }
+  async function answer(s, use) {
+    if (use && !await confirmAction({ title: t('Use {name}\'s GPU?', { name: s.name }),
+      message: t('Your GPU requests also go to {name}\'s notebook, with its Colab\'s credits, and the results come to your library. Only those requests go there, but whoever runs that notebook can see their prompts and the pictures they start from.', { name: s.name }),
+      confirm: t('Use it') })) return;
+    try {
+      gpu.status = await api('gpu-share-answer', { host: s.host, use }); render();
+      toast(use ? t('Your GPU requests now go to {name}\'s GPU too.', { name: s.name }) : t('Your GPU requests no longer go to {name}\'s GPU.', { name: s.name }));
+    } catch (err) { toast(err.message, { tone: 'error' }); }
   }
   function tokenRows(url, token) {
     const row = (label, value) => {

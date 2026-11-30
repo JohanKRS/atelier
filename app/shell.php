@@ -869,11 +869,22 @@ from behind, looking at the sea') ?>"></textarea></label>
           <p id="gpu-detail" class="hint"></p>
           <div class="row-end"><button type="button" id="gpu-stop" class="btn ghost small danger-text" hidden><?= e('Turn off now') ?></button><span class="grow"></span><a id="gpu-notebook" class="btn secondary small" target="_blank" rel="noopener noreferrer"><span data-icon="video"></span><?= e('Open the notebook in Colab') ?></a></div>
         </div>
+        <div class="settings-card stack" id="gpu-shared-card" hidden>
+          <h4><?= e('GPUs shared with you') ?></h4>
+          <ul id="gpu-shared-list" class="gpu-share-list"></ul>
+          <p class="hint"><?= e('With Use it, your GPU requests (videos, pictures, voices, music and 3D models) are also made by that user\'s notebook, in line with theirs and with their Colab\'s credits, and the results come to your library. Only those requests go there, never the rest of your library, but whoever runs that notebook can see their prompts and the pictures they start from: say yes only to someone you trust. Stop using it whenever you like.') ?></p>
+        </div>
         <div class="settings-card stack">
           <h4><?= e('Worker token') ?></h4>
           <p id="gpu-token-status" class="hint"></p>
           <div id="gpu-token-output" class="stack" hidden></div>
           <div class="row-end"><button type="button" id="gpu-revoke" class="btn ghost small danger-text"><?= e('Revoke') ?></button><span class="grow"></span><button type="button" id="gpu-token" class="btn primary small"><?= e('Make a token') ?></button></div>
+        </div>
+        <div class="settings-card stack" id="gpu-share-card">
+          <h4><?= e('Share this GPU') ?></h4>
+          <p class="hint"><?= e('Your notebook can also make the GPU requests of other users here, the way your OpenAI key can be theirs too. Turn it on for a user and they say yes once in their own Settings › GPU; a user you create with Use my GPU (Colab) too starts with it on. Their requests then wait in the same line as yours, use your Colab\'s credits and go to their own library. Whoever has your worker token can read those requests.') ?></p>
+          <ul id="gpu-share-list" class="gpu-share-list"></ul>
+          <p id="gpu-share-note" class="hint" hidden></p>
         </div>
         <div class="settings-card stack">
           <label><?= e('Turn the GPU off after') ?><select id="gpu-idle"></select></label>
@@ -940,6 +951,7 @@ from behind, looking at the sea') ?>"></textarea></label>
             <label><?= e('Confirm password') ?><input id="user-confirm" type="password" autocomplete="new-password" minlength="12" required></label>
           </div>
           <label class="switch"><input type="checkbox" id="user-copy-key" checked><span class="switch-track" aria-hidden="true"></span><span><?= e('Use the same OpenAI key as me') ?></span></label>
+          <label class="switch"><input type="checkbox" id="user-share-gpu" checked><span class="switch-track" aria-hidden="true"></span><span><?= e('Use my GPU (Colab) too') ?></span></label>
           <label class="switch"><input type="checkbox" id="user-mcp"><span class="switch-track" aria-hidden="true"></span><span><?= e('Create MCP access for this user') ?></span></label>
           <label class="switch"><input type="checkbox" id="user-admin"><span class="switch-track" aria-hidden="true"></span><span><?= e('Administrator') ?></span></label>
           <div class="row-end"><button type="submit" class="btn primary small"><?= e('Create user') ?></button></div>

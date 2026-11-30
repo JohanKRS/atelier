@@ -69,6 +69,7 @@ jobs:
           php tests/users.php
           php tests/audio.php
           php tests/model3d.php
+          php tests/gpu_shares.php
           php tests/i18n.php
       - name: Installation regression checks
         run: |

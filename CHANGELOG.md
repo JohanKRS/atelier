@@ -28,6 +28,16 @@ To update an install, replace the app files with the ones from the new zip and k
 - **Password recovery by an administrator**, in **Settings › Name and password**, on for every user until they turn it off. An administrator gives a forgotten password a new one with nothing lost: the same library opens, the user's other sessions end and their MCP access keeps working. In exchange, an administrator can then open that user's library; a user who turns it off can only be opened with their own password, as before. After the update, each user is ready once they sign in or use MCP, and an administrator's first request makes the recovery key. When an administrator gives up the role or is deleted, the recovery key changes.
 - What the first user wrote about themselves as a reader (or the example they start with) stays with them when the administrator role passes to someone else.
 
+### GPU
+
+- **Share the GPU with other users**, the way an OpenAI key can serve a new user too: one Colab notebook makes the GPU requests (videos, pictures, voices, music and 3D models) of every user it is shared with, each saved in that user's own library.
+  - **Settings › GPU › Share this GPU** lists the other users, with a switch each and how each one stands: not shared, waiting for a yes, uses this GPU, said no, or said yes and starts after their next visit.
+  - The other user says yes once, in their own **Settings › GPU › GPUs shared with you** (**Use it**, after a warning that whoever runs that notebook can see the prompts and pictures of those requests), and can **Stop using** it at any time.
+  - **New user** has **Use my GPU (Colab) too**, on by default: the new user starts shared with the administrator's GPU and with the yes given. They can say no in their own settings.
+  - Their requests wait in the same line as the owner's, the oldest first whoever made it, and use the owner's Colab credits. A user with a notebook of their own can keep using it too: whichever is free takes the request.
+  - The user it is shared with sees that GPU in the **GPU** chip and in **Settings › GPU** (**Ana's GPU is on**), with what it is doing, but only its owner can turn it off or change when it turns off by itself. Over MCP, `gpu_status` says whose GPU it is.
+- **Only the worker token opens a shared library.** Each worker token now has a key pair whose secret half is sealed with the token's secret, which only the notebook has. Saying yes seals the user's library key to that pair's public half, so neither the owner's password nor an administrator can open it, and the notebook only reads that user's GPU requests and what they start from. A no, the owner turning sharing off, a new token or **Revoke** ends it at once, even for a notebook that is on. A token made before this version gets its key pair the next time the notebook connects, and the user's key is sealed for it the next time they use Atelier.
+
 ### Audio
 
 - **A new Audio section**, next to Images, Stories and Visual Novel: voices and songs made on the GPU (the same Colab notebook as the videos and the GPU pictures), and sounds imported from the computer or recorded with the microphone. On a computer the sections are tabs at the top; on a phone they are a drop-down.
@@ -57,6 +67,7 @@ To update an install, replace the app files with the ones from the new zip and k
 
 ### GPU notebook
 
+- When the GPU is shared, the notebook's log says which users it also makes requests for. It needs no change: it loads the worker from the server, which sends each request's results to the right library.
 - Worker 1.4: 3D models in ComfyUI from its official templates (Pixal3D, TRELLIS.2, Idol, TripoSplat), with the progress of each step, a check of the GPU (meshes need an A100 or a G4, splats run on a T4 or an L4) and advice when a model runs out of memory. The 3D models download 3.6 GB (splats) to 9 GB (meshes) the first time in a session, 5 GB more for Pixal3D's extra views. Like the audio models, they have not run on a real GPU yet.
 - Worker 1.3: voices and music (music in ComfyUI from its official templates, voices each in an environment of its own, all on 127.0.0.1 inside the runtime), the sound editor with ffmpeg, and a check of each model against the GPU it got. These models have not run on a real GPU yet.
 

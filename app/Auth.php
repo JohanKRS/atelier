@@ -111,7 +111,11 @@ final class Auth
     public function user(): array { if ($this->user===null) throw new HttpError(401,t('Unlock your studio.')); return $this->user; }
     /** Makes what password recovery needs for the signed-in account, when something is missing (Users::prepare). Never blocks the request. */
     public function prepare(string $key): void
-    { try { $this->user=$this->users->prepare($this->user(),$key); } catch (\Throwable $e) { logFailure($e); } }
+    {
+        try { $this->user=$this->users->prepare($this->user(),$key); } catch (\Throwable $e) { logFailure($e); }
+        // The GPUs other accounts share with this one and it said yes to get its key for their current token (GpuShares).
+        try { (new GpuShares($this->vault))->prepare($this->user()['id'],$key); } catch (\Throwable $e) { logFailure($e); }
+    }
     public function requireAdmin(?string $message=null): void { if (!$this->user()['admin']) throw new HttpError(403,$message??t('Only an administrator can manage users.')); }
 
     public function logout(): void
