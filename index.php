@@ -15,7 +15,7 @@ try {
     if ($secure) header('Strict-Transport-Security: max-age=31536000');
     $vault=new Vault(Studio\privateDirectory($config)); $users=new Users($vault); $auth=new Auth($vault,$users,$config,$secure); $jobs=new Jobs($vault,$config); $stories=new Stories($vault); $writer=new Writer($vault,$stories,$jobs,$config);
     $method=$_SERVER['REQUEST_METHOD'];
-    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras'];
+    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras','audio-list','audio-detail','audio'];
     if ($method!== (in_array($action,$reads,true)?'GET':'POST')) throw new HttpError(405,t('Method not allowed.'));
     // A piece of a video upload is raw bytes, not JSON.
     if ($method==='POST') { $auth->checkCsrf(); $input=$action==='video-chunk' ? [] : Studio\input(); }
@@ -390,7 +390,8 @@ try {
     // Whether an album's items show in the library too, or only in the album.
     if ($action==='album-library') { $vault->setAlbumLibrary((string)($input['id']??''),($input['library']??true)!==false); Studio\json(['ok'=>true]); }
     if ($action==='album-create') {
-        $album=$vault->createAlbum((string)($input['name']??''),$key);
+        // kind music: an album of the Audio section's tracks.
+        $album=$vault->createAlbum((string)($input['name']??''),$key,($input['kind']??null)==='music'?['kind'=>'music']:null);
         if (!empty($input['ids'])) $album['count']=$vault->bulk('album-add',$input['ids'],$album['id']);
         Studio\json(['album'=>$album],201);
     }
@@ -413,8 +414,8 @@ try {
         // Trashed images stay viewable so the trash can show what it holds.
         $id=(string)($_GET['id']??''); $variant=($_GET['variant']??'')==='thumb'?'thumb':'full';
         $item=$vault->image($id,$key,true); $bytes=$vault->bytes($id,$variant,$key,true);
-        // A video's still is its poster, a frame picked when it was uploaded.
-        if (($item['kind']??'')==='video') { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
+        // A video's still is its poster, a frame picked when it was uploaded; a track's, its cover.
+        if (in_array($item['kind']??'',['video','audio'],true)) { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
         header('Content-Type: '.($variant==='thumb'?'image/webp':$item['mime']));
         if (isset($_GET['download'])) header('Content-Disposition: attachment; filename="atelier-'.$id.'.'.(['image/png'=>'png','image/jpeg'=>'jpg','image/webp'=>'webp'][$item['mime']]).'"');
         header('Content-Length: '.strlen($bytes)); echo $bytes; exit;
@@ -481,6 +482,63 @@ try {
         if ($partial) header("Content-Range: bytes $first-$last/$size");
         if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($item['mime']==='video/webm'?'webm':'mp4').'"');
         // The status line is already out: a failure past this point can only be logged.
+        try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
+        catch (Throwable $e) { Studio\logFailure($e); }
+        exit;
+    }
+    // The Audio section: its tracks (voices, songs, sounds from the device) and music albums, a track with its versions,
+    // a voice or song for the GPU, a sound uploaded (video-start, video-chunk) made a track, and the helper that writes
+    // the lyrics and the style, or the text of a voice, for the model chosen (MusicPrompt).
+    if ($action==='audio-list') {
+        $tracks=$vault->tracks($key,($_GET['trash']??'')==='1');
+        Studio\json(['tracks'=>$tracks,'albums'=>array_values(array_filter($vault->albums($key),fn($a)=>$a['kind']==='music')),'models'=>Studio\Audio::shown()]);
+    }
+    if ($action==='audio-detail') {
+        $item=$vault->audio((string)($_GET['id']??''),$key);
+        Studio\json(['track'=>$item,'lineage'=>$item['deleted']===null?$vault->lineage($item['id'],$key):null,
+            'cover_prompt'=>Studio\Audio::coverPrompt($item,'cover'),'poster_prompt'=>Studio\Audio::coverPrompt($item,'poster')]);
+    }
+    // What a request would send to its model (the song or the text in its form), shown before making it.
+    if ($action==='audio-preview') {
+        $media=[];
+        if (is_string($input['voice_id']??null) && $input['voice_id']!=='') $media[]=['role'=>'voice'];
+        if (is_string($input['source_id']??null) && $input['source_id']!=='') $media[]=['role'=>'source'];
+        // Only shown: the consent a clone needs is asked when it is made.
+        $prepared=Studio\Audio::prepare(Studio\Audio::options(['consent'=>true]+$input,$media))['prepared'];
+        Studio\json(['shown'=>(string)($prepared['shown']??''),'prepared'=>$prepared]);
+    }
+    if ($action==='audio-create') { $created=$jobs->createAudio($input,$key); Studio\json(['job'=>$created[0],'jobs'=>$created],201); }
+    if ($action==='audio-finish') Studio\json(['track'=>$vault->importAudio($input,$key)],201);
+    if ($action==='audio-update') Studio\json(['track'=>$vault->updateAudio((string)($input['id']??''),is_string($input['title']??null)?$input['title']:null,is_string($input['transcript']??null)?$input['transcript']:null,$key)]);
+    // The cover of a track or of a music album: a picture of the library, or none (image null).
+    if ($action==='audio-cover') {
+        $image=is_string($input['image']??null) && $input['image']!=='' ? $input['image'] : null;
+        if (is_string($input['album']??null)) { $vault->setAlbumArt($input['album'],$image,$key); Studio\json(['ok'=>true]); }
+        Studio\json(['track'=>$vault->setAudioCover((string)($input['id']??''),$image,$key)]);
+    }
+    if ($action==='audio-album-prompt') {
+        $album=(string)($input['album']??''); $found=null;
+        foreach ($vault->albums($key) as $a) if ($a['id']===$album && $a['kind']==='music') $found=$a;
+        if ($found===null) throw new HttpError(404,t('Album not found.'));
+        $tracks=array_values(array_filter($vault->tracks($key),fn($t)=>in_array($album,$t['albums'],true)));
+        Studio\json(['cover_prompt'=>Studio\Audio::albumPrompt($found['name'],$tracks,'cover'),'poster_prompt'=>Studio\Audio::albumPrompt($found['name'],$tracks,'poster')]);
+    }
+    if ($action==='music-prompt') {
+        if (function_exists('set_time_limit')) @set_time_limit(150);
+        Studio\json((new Studio\MusicPrompt($vault))->write($input,$key));
+    }
+    if ($action==='audio') {
+        // As a video plays: byte ranges as it seeks, an open range cut to 8 MB; a download (?download=1) sends the whole file.
+        $item=$vault->audio((string)($_GET['id']??''),$key); $size=(int)$item['size']; $download=isset($_GET['download']);
+        try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$download?$size:8*Vault::VIDEO_CHUNK); }
+        catch (HttpError) { http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
+        @ini_set('zlib.output_compression','0');
+        while (ob_get_level()>0 && @ob_end_clean());
+        if (function_exists('set_time_limit')) @set_time_limit(0);
+        http_response_code($partial?206:200);
+        header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
+        if ($partial) header("Content-Range: bytes $first-$last/$size");
+        if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.Studio\Audio::extension((string)$item['mime']).'"');
         try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
         catch (Throwable $e) { Studio\logFailure($e); }
         exit;

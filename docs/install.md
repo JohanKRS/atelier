@@ -88,15 +88,17 @@ Whoever has the token acts as that account, so keep it like a password. **Revoke
 
 The tools cover images (`generate_image`, `edit_image`, `upscale_image`, `list_images`, `get_image`, `import_image`, `check_requests`) and stories (`list_stories`, `create_story`, `open_story`, and the same tools the app's writer uses). Story tools only work after `open_story`, which hands the client the writer's instructions. Generated pictures come back with a preview and a download link valid for 24 hours.
 
-## Videos and pictures on a GPU (Google Colab)
+## Videos, pictures, voices and music on a GPU (Google Colab)
 
-Atelier makes videos with sound and pictures with open models on a GPU you rent by the hour, such as Google Colab. Nothing heavy runs on your site: a notebook on the GPU takes the account's GPU requests from `gpu.php`, makes them with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) inside the runtime and sends the results back to the library. Every call is short (a claim waits at most 20 seconds), so host limits like LiteSpeed's 120 seconds don't matter, and the GPU never needs an address of its own: no tunnel, proxy or open port, which also keeps it within Colab's rules.
+Atelier makes videos with sound, pictures, voices and songs with open models on a GPU you rent by the hour, such as Google Colab. Nothing heavy runs on your site: a notebook on the GPU takes the account's GPU requests from `gpu.php`, makes them with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) inside the runtime and sends the results back to the library. Every call is short (a claim waits at most 20 seconds), so host limits like LiteSpeed's 120 seconds don't matter, and the GPU never needs an address of its own: no tunnel, proxy or open port, which also keeps it within Colab's rules.
 
 1. In **Settings › GPU**, press **Make a token**. It's shown once, with the site's address.
 2. Open the notebook ([`colab/atelier_gpu.ipynb`](../colab/atelier_gpu.ipynb), or **Open the notebook in Colab** in the same pane). In **Secrets** (the key on the left) add `ATELIER_URL` and `ATELIER_TOKEN`, with notebook access on. `HF_TOKEN` and `CIVITAI_TOKEN` are only needed for models and LoRAs that ask you to sign in on Hugging Face or Civitai; they stay in Colab and never reach Atelier.
-3. Choose the A100 or G4 GPU (**Runtime › Change runtime type**) and **Runtime › Run all**. Smaller GPUs such as the L4 (22 GB) or the T4 can't hold the models: the notebook says so and turns itself off.
+3. Choose a GPU (**Runtime › Change runtime type**) and **Runtime › Run all**. Videos and pictures need an A100 or a G4; smaller GPUs such as the L4 (22 GB) or the T4 can't hold those models. Voices and music (the **Audio** section) also run on a T4 or an L4, which Colab gives more easily: there the notebook makes the voices and songs whose model fits, and the videos and pictures wait in line for a larger GPU. A GPU too small for every model the notebook runs makes it say so and turn itself off.
 
 The notebook loads the worker (`colab/atelier_worker.py`) from your server, so it always matches your version. The first start installs ComfyUI and downloads the models the waiting requests need (or the latest request's), which takes a few minutes on Colab: about 45 GB for videos (MiniMax H3 at the fast quality) and 47 GB for pictures (MiniMax H3-Image). Everything else downloads the first time a request asks for it in the session: the other video qualities and operations, the prompt expander (7 GB) and each LoRA. Requests made while the GPU is off wait in line; the page shows their progress (download, steps, upload) while the GPU works.
+
+Voices and music download the same way, on their first request: ACE-Step 1.5 about 9 GB (19 GB for XL), YuE2 4 to 5 GB, MiniMax Music 3 11 to 13 GB and Stable Audio 3 10 GB, run in ComfyUI from its official templates; each voice model (Higgs Audio v3, VoxCPM2, Qwen3-TTS, Fish Audio Drama 3, ZONOS3-Mini) a few GB more (Fish much more), in a Python environment of its own that the notebook makes the first time, also only on 127.0.0.1. These audio models follow each model's documentation and have not yet run on a real GPU.
 
 The runtime **turns itself off** (`google.colab.runtime.unassign()`) after the minutes without requests chosen in the same pane (15 by default), when someone presses **Turn off now**, when the token is revoked, or when the server stops answering. A video or picture that was being made when the runtime went away is marked **Interrupted** after 3 minutes without news. On Colab Pro, keep the notebook's tab open while you use it; only Pro+ keeps running with the browser closed. An A100 80 GB uses about 7 to 15 compute units an hour while it's on.
 
@@ -167,12 +169,12 @@ The threat model and what the app doesn't protect against are in [SECURITY.md](.
 ## Development and tests
 
 ```sh
-# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations
-php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/startup.php && php tests/i18n.php
+# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music
+php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php
 # JavaScript
 node tests/outpaint.mjs && node tests/lineage.mjs && node tests/pricing.mjs && node tests/video.mjs && node tests/library.mjs && node tests/clean.mjs && node tests/story.mjs && node tests/reader.mjs && node tests/comics.mjs && node tests/pack.mjs
-# The GPU worker against a local server (no GPU: test patterns made with ffmpeg and Pillow)
-python3 tests/gpu_checks.py http://127.0.0.1:8099 "$test_data" "$test_token" && node tests/gpu-browser.mjs
+# The GPU worker against a local server (no GPU: test patterns and tones made with ffmpeg and Pillow)
+python3 tests/gpu_checks.py http://127.0.0.1:8099 "$test_data" "$test_token" && node tests/gpu-browser.mjs && node tests/audio-browser.mjs
 # A local server
 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8099 -t .
 ```

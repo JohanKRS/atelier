@@ -884,7 +884,15 @@ await page.locator('#history-kind button[data-kind="writer"]').click();
 await page.locator('#history-foot').getByText('Nada encontrado').waitFor();
 await page.locator('#history-kind button[data-kind="all"]').click();
 await page.locator('#history-search').fill('');
-await page.waitForFunction(() => document.querySelectorAll('#requests-list .request').length > 1 && document.querySelector('#history-foot').textContent.includes('Fim do histórico'));
+// The whole history, page by page (the GPU checks before this leave more than one page of requests).
+await page.waitForFunction(() => document.querySelectorAll('#requests-list .request').length > 1 && /Fim do histórico|Carregar mais/.test(document.querySelector('#history-foot').textContent));
+for (let page_ = 0; page_ < 10 && await page.locator('#history-foot').getByRole('button', { name: 'Carregar mais' }).count(); page_++) {
+  const shown = await page.locator('#requests-list .request').count();
+  // Seen, the end of the list loads the next page by itself; the button is for when it isn't.
+  await page.evaluate(() => { const foot = document.querySelector('#history-foot'); foot.scrollIntoView(); foot.querySelector('button')?.click(); });
+  await page.waitForFunction(n => document.querySelectorAll('#requests-list .request').length > n && !/Carregando/.test(document.querySelector('#history-foot').textContent), shown);
+}
+await page.locator('#history-foot').getByText('Fim do histórico').waitFor();
 await page.locator('#requests-dialog [data-close]').click();
 // The × dismisses at once.
 await generate('Isto também vai FALHAR');

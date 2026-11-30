@@ -1,9 +1,9 @@
 """Atelier's GPU worker.
 
-Runs in a notebook on a GPU (Google Colab), takes the video and picture requests of one Atelier account and sends the
-videos and pictures back to its library. It only ever calls the Atelier server (gpu.php) with short requests: nothing on
-the GPU is exposed to the internet, no tunnel or proxy is used, and the models run in ComfyUI on 127.0.0.1 inside the
-runtime.
+Runs in a notebook on a GPU (Google Colab), takes the video, picture, voice and music requests of one Atelier account
+and sends what it makes back to its library. It only ever calls the Atelier server (gpu.php) with short requests: nothing
+on the GPU is exposed to the internet, no tunnel or proxy is used, and the models run in ComfyUI (or, for the voices, in
+servers of their own) on 127.0.0.1 inside the runtime.
 
     import atelier_worker
     atelier_worker.run('https://atelier.example.com', token)
@@ -35,15 +35,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = '1.2'
+VERSION = '1.3'
 USER_AGENT = 'AtelierGpuWorker/' + VERSION
 # The ComfyUI release the workflows below were written and checked against (its MiniMax H3 nodes).
 COMFY_REPO = 'https://github.com/comfyanonymous/ComfyUI'
 COMFY_REF = 'v0.46.0'
-# The longest a single video or picture may take before the worker gives up on it.
+# The longest a single video, picture or sound may take before the worker gives up on it.
 JOB_TIMEOUT = 75 * 60
-# The least GPU memory the models work with (MB): an A100 has 40 or 80 GB, a G4 (RTX PRO 6000 Blackwell) 96 GB. An L4
-# (22 GB) or a T4 (15 GB) can't hold them.
+# The least GPU memory the video and picture models work with (MB): an A100 has 40 or 80 GB, a G4 (RTX PRO 6000
+# Blackwell) 96 GB. An L4 (22 GB) or a T4 (15 GB) can't hold them; the voices and songs run on those (each engine's min_mb).
 MIN_GPU_MB = 38000
 
 
@@ -64,17 +64,26 @@ class Cancelled(Exception):
 
 
 class WrongGpu(Exception):
-    """The runtime's GPU is too small for the models (Colab gave another GPU than the A100)."""
+    """The runtime's GPU is too small for every model it would run (Colab gave a smaller GPU than they need)."""
 
 
-def gpu_problem(name: str, memory: int) -> str:
-    """What is wrong with the runtime's GPU for the models, or '' when it will do."""
-    if memory >= MIN_GPU_MB:
+def gpu_problem(name: str, memory: int, engines: list | None = None) -> str:
+    """What is wrong with the runtime's GPU, or '' when it will do: for the video and picture models (no engines given,
+    or only those), or for the smallest of the engines given (the voices and songs fit a T4 or an L4)."""
+    needs = None if engines is None else [e for e in engines if getattr(e, 'min_mb', 0) > 0]
+    if needs == []:
+        return ''
+    least = MIN_GPU_MB if needs is None else min(e.min_mb for e in needs)
+    if memory >= least:
         return ''
     what = f'an {name} with {round(memory / 1024)} GB of GPU memory' if name else 'no GPU'
-    return (f'This runtime has {what}, and MiniMax H3 and H3-Image need an A100 or a G4 (RTX PRO 6000, 96 GB). In Colab '
-            'choose Runtime › Change runtime type › A100 or G4, then Runtime › Run all. If Colab still gives another GPU, '
-            'those are busy: try the other one, or again later.')
+    if needs is None or all(getattr(e, 'kind', 'video') in ('video', 'image') for e in needs):
+        return (f'This runtime has {what}, and MiniMax H3 and H3-Image need an A100 or a G4 (RTX PRO 6000, 96 GB). In Colab '
+                'choose Runtime › Change runtime type › A100 or G4, then Runtime › Run all. If Colab still gives another GPU, '
+                'those are busy: try the other one, or again later.')
+    gpu = next((g for mb, g in GPU_NAMES if mb >= least), GPU_NAMES[-1][1])
+    return (f'This runtime has {what}, and the smallest of its models needs {"a" if gpu.startswith("T") else "an"} {gpu} or larger. In Colab choose Runtime › '
+            f'Change runtime type › a GPU, then Runtime › Run all.')
 
 
 class ServerError(Exception):
@@ -213,8 +222,8 @@ class Atelier:
 # The runtime
 # ---------------------------------------------------------------------------------------------------------------------
 
-def sh(command: list[str], *, cwd: str | None = None, timeout: float | None = None, check: bool = True) -> str:
-    result = subprocess.run(command, cwd=cwd, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def sh(command: list[str], *, cwd: str | None = None, timeout: float | None = None, check: bool = True, env: dict | None = None) -> str:
+    result = subprocess.run(command, cwd=cwd, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     if check and result.returncode != 0:
         raise RuntimeError(f'{" ".join(command[:3])} failed: {result.stdout.strip()[-800:]}')
     return result.stdout
@@ -395,9 +404,14 @@ class Comfy:
               'LoadImage': 'loading', 'MiniMaxH3ImageToVideo': 'encoding', 'MiniMaxH3ReferenceToVideo': 'encoding',
               'SamplerCustomAdvanced': 'generating', 'VAEDecode': 'decoding', 'VAEDecodeAudio': 'decoding',
               'CreateVideo': 'saving', 'SaveVideo': 'saving', 'MiniMaxH3ImageConditioning': 'encoding', 'KSampler': 'generating',
-              'SaveImage': 'saving', 'TextGenerateV2': 'planning'}
+              'SaveImage': 'saving', 'TextGenerateV2': 'planning',
+              # The songs (Atelier's Audio tab): the planners write the song's codes or score first, then it is sampled.
+              'CheckpointLoaderSimple': 'loading', 'DualCLIPLoader': 'loading', 'AudioEncoderLoader': 'loading', 'LoadAudio': 'loading',
+              'TextEncodeAceStepAudio1.5': 'planning', 'YuE2GenerateABC': 'planning', 'YuE2GenerateMusic': 'generating',
+              'MiniMaxMusic3TextEncode': 'planning', 'SheetSage2AudioToABC': 'preparing', 'VAEEncodeAudio': 'encoding',
+              'CLIPTextEncode': 'encoding', 'VAEDecodeAudioTiled': 'decoding', 'SaveAudio': 'saving'}
     # The nodes whose steps are the progress of a request.
-    SAMPLERS = ('SamplerCustomAdvanced', 'KSampler', 'TextGenerateV2')
+    SAMPLERS = ('SamplerCustomAdvanced', 'KSampler', 'TextGenerateV2', 'YuE2GenerateMusic', 'YuE2GenerateABC')
 
     def __init__(self, root: str, port: int = 8188, ref: str = COMFY_REF):
         self.root = root
@@ -508,7 +522,7 @@ class Comfy:
 
     def run(self, graph: dict, output: str, report, cancelled, timeout: float = JOB_TIMEOUT, what: str = 'video') -> str:
         """Runs a workflow (API format) and returns the path of the file its output node saved, or the text it shows
-        (PreviewAny). what names the result in the messages: video, picture or prompt."""
+        (PreviewAny). what names the result in the messages: video, picture, sound or prompt."""
         if not self.alive():
             raise RuntimeError('ComfyUI is not running: ' + self.log_tail())
         client = uuid.uuid4().hex
@@ -522,7 +536,8 @@ class Comfy:
             answer = self.post('/prompt', {'prompt': graph, 'client_id': client})
             prompt_id = answer['prompt_id']
             started = time.time()
-            sampler = next((k for k, v in graph.items() if v['class_type'] in self.SAMPLERS), None)
+            # Every node that counts steps shows them (a song plans its score, then makes its tokens, then samples).
+            samplers = {k for k, v in graph.items() if v['class_type'] in self.SAMPLERS}
             report('loading')
             while True:
                 if cancelled():
@@ -561,8 +576,9 @@ class Comfy:
                     if node is None:
                         break
                     report(self.PHASES.get(graph.get(str(node), {}).get('class_type', ''), None))
-                elif kind == 'progress' and str(data.get('node')) == sampler:
-                    report(self.PHASES.get(graph[sampler]['class_type'], 'generating'), int(data.get('value', 0)), int(data.get('max', 0)))
+                elif kind == 'progress' and str(data.get('node')) in samplers:
+                    node = str(data.get('node'))
+                    report(self.PHASES.get(graph[node]['class_type'], 'generating'), int(data.get('value', 0)), int(data.get('max', 0)))
                 elif kind == 'execution_error':
                     raise RuntimeError(self._error(data, what))
                 elif kind == 'execution_interrupted':
@@ -582,7 +598,7 @@ class Comfy:
                 if not text or not isinstance(text[0], str):
                     raise RuntimeError('ComfyUI finished without the prompt: ' + self.log_tail())
                 return text[0]
-            files = result.get('images') or []
+            files = result.get('images') or result.get('audio') or []
             if not files:
                 raise RuntimeError(f'ComfyUI finished without a {what}: ' + self.log_tail())
             saved = files[0]
@@ -607,6 +623,8 @@ class Comfy:
         if 'out of memory' in message.lower() or 'OutOfMemory' in str(data.get('exception_type')):
             if what == 'video':
                 return f'The GPU ran out of memory ({node}). Try 480p, a shorter video or a GPU with more memory (A100 80 GB).'
+            if what == 'sound':
+                return f'The GPU ran out of memory ({node}). Try a shorter song, the lighter quality or a GPU with more memory.'
             return f'The GPU ran out of memory ({node}). Try a lower quality, fewer pictures or a GPU with more memory (A100 80 GB).'
         return f'{node}: {message}'[:500]
 
@@ -682,10 +700,13 @@ def canvas(width: float, height: float, megapixels: float) -> tuple[int, int]:
 
 
 class Engine:
-    """A model. id matches the one in Atelier (Gpu::engines for videos, Gpu::imageEngines for pictures)."""
+    """A model. id matches the one in Atelier (Gpu::engines for videos, Gpu::imageEngines for pictures, Audio::engines for
+    voices and songs). min_mb: the least GPU memory it runs in (0: none needed); comfy: it runs in ComfyUI."""
     id = ''
     label = ''
     kind = 'video'
+    min_mb = 0
+    comfy = False
 
     def files(self, job: dict) -> list[tuple[str, str, str, float]]:
         return []
@@ -901,6 +922,8 @@ class H3(Engine):
     ControlNet (pose, depth or edges), or replace a part of it (SAM 3 finds it, the ControlNet repaints only there)."""
     id = 'h3'
     label = 'MiniMax H3'
+    min_mb = MIN_GPU_MB
+    comfy = True
     HF = 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/'
     FILES = {
         'fl2va': ('diffusion_models', 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', HF + 'diffusion_models/', 21.0),
@@ -1446,6 +1469,8 @@ class H3Image(Engine):
     id = 'h3-image'
     label = 'MiniMax H3-Image'
     kind = 'image'
+    min_mb = MIN_GPU_MB
+    comfy = True
     HF = 'https://huggingface.co/Comfy-Org/'
     FILES = {
         'model': ('diffusion_models', 'minimax_h3_image_pruned_int8_convrot.safetensors', HF + 'MiniMax-H3-Image/resolve/main/diffusion_models/', 21.0),
@@ -1683,6 +1708,8 @@ class FakeImage(H3Image):
     """A stand-in for H3-Image that paints a test pattern with Pillow, for checking the worker and Atelier without a GPU.
     Everything else is as H3-Image does it: the pictures fetched, the expander's caption (a fake one), the size, the area
     pasted into the original and the format."""
+    min_mb = 0
+    comfy = False
 
     def __init__(self, steps: int = 3, pause: float = 0.3):
         self.steps = steps
@@ -1722,7 +1749,954 @@ class FakeImage(H3Image):
         return Image.blend(image, tint, 0.5)
 
 
-ENGINES = {'h3': H3, 'h3-image': H3Image}
+# Sounds ----------------------------------------------------------------------------------------------------------------
+#
+# Voices and songs (Atelier's Audio tab). Atelier sends a request's text, lyrics and description already in the form its
+# model reads (Audio::prepare and Music::prepare, in options['prepared']). The songs run in ComfyUI, from its official
+# templates (comfyui-workflow-templates: audio_ace_step_1_5_split, audio_ace_step1_5_xl_turbo, audio_yue2_text2music,
+# audio_yue2_music_cover, audio_minimax_music_3, audio_stable_audio_3_medium). The voices, which ComfyUI does not run,
+# each run in a Python environment of their own with the model's own package or server, on 127.0.0.1 inside the runtime
+# like ComfyUI, so nothing is exposed. They follow each model's documentation; they have not run on a real GPU yet.
+
+SOUND_CODECS = {'mp3': ['-c:a', 'libmp3lame', '-q:a', '0'], 'flac': ['-c:a', 'flac', '-compression_level', '8'], 'wav': ['-c:a', 'pcm_s16le']}
+# The GPUs by the least memory a model needs (MB), as Atelier's Audio::engines names them.
+GPU_NAMES = ((14000, 'T4'), (20000, 'L4'), (38000, 'A100'), (70000, 'A100 80 GB or G4'))
+# The memory left beside a model under which the others leave the GPU before it runs (MB).
+ROOM_MB = 30000
+
+
+def sound_probe(path: str) -> dict:
+    """What Atelier keeps about a sound: its duration, sample rate and channels (ffprobe)."""
+    data = json.loads(sh(['ffprobe', '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path], timeout=120))
+    audio = next((s for s in data.get('streams', []) if s.get('codec_type') == 'audio'), None)
+    if audio is None:
+        raise RuntimeError('The model made no sound.')
+    duration = float(audio.get('duration') or data.get('format', {}).get('duration') or 0)
+    if duration <= 0:
+        raise RuntimeError('The model made an empty sound.')
+    return {'duration': round(duration, 3), 'sample_rate': int(audio.get('sample_rate') or 0), 'channels': int(audio.get('channels') or 0)}
+
+
+def export_sound(source: str, fmt: str, base: str) -> str:
+    """The sound in the format asked for (MP3 at V0, FLAC or 16-bit WAV), with its own sample rate and channels."""
+    fmt = fmt if fmt in SOUND_CODECS else 'mp3'
+    target = f'{base}.{fmt}'
+    ffmpeg(['-i', source, '-vn', '-map', '0:a:0', *SOUND_CODECS[fmt], target])
+    return target
+
+
+def hsl(hue: float, saturation: float, lightness: float) -> str:
+    """A colour as ffmpeg writes it (0xRRGGBB), from a hue in degrees."""
+    import colorsys
+    r, g, b = colorsys.hls_to_rgb(hue / 360 % 1, lightness, saturation)
+    return '0x%02x%02x%02x' % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def waveform(path: str, workdir: str, key: str = '') -> str:
+    """A picture of the sound's wave as a JPEG data URL: the track's cover until one is chosen or drawn ('' if ffmpeg
+    can't draw it: Atelier then makes a plain one). Its colours come from key (the request), in the palette of the
+    covers Atelier draws itself (Vault::plainCover): a dark background and the wave lighter, in neighbouring hues."""
+    target = os.path.join(workdir, f'wave-{uuid.uuid4().hex}.jpg')
+    hue = hashlib.sha256(key.encode()).digest()[0] / 255 * 360
+    graph = (f'color=c={hsl(hue, .45, .2)}:s=1200x1200:d=1[bg];[0:a]aformat=channel_layouts=mono,'
+             f'showwavespic=s=1080x440:colors={hsl(hue + 20, .7, .72)}:scale=sqrt[w];[bg][w]overlay=60:380,format=yuvj420p')
+    try:
+        ffmpeg(['-i', path, '-filter_complex', graph, '-frames:v', '1', '-q:v', '3', target], timeout=300)
+        with open(target, 'rb') as f:
+            return 'data:image/jpeg;base64,' + base64.b64encode(f.read()).decode()
+    except Exception as error:
+        log(f'No waveform for the cover ({error}).')
+        return ''
+    finally:
+        if os.path.exists(target):
+            os.remove(target)
+
+
+def peak_db(path: str) -> float | None:
+    """The loudest sample of a sound in dBFS (ffmpeg's volumedetect)."""
+    text = sh(['ffmpeg', '-hide_banner', '-nostats', '-i', path, '-af', 'volumedetect', '-f', 'null', '-'], timeout=600, check=False)
+    match = re.search(r'max_volume:\s*(-?[\d.]+|-inf) dB', text)
+    return None if not match or match[1] == '-inf' else float(match[1])
+
+
+def edit_sound(source: str, target: str, edit: dict, info: dict) -> None:
+    """A track cut, faded and at another volume, as Atelier's createAudioEdit asked: cut keep (only start to end) or
+    remove (start to end taken out), fade_in and fade_out in seconds, gain_db, or normalize (the loudest peak just
+    under full scale, so it is as loud as it can be without distorting)."""
+    duration = info['duration']
+    start = min(max(float(edit.get('start') or 0), 0.0), duration)
+    end = min(max(float(edit.get('end') if edit.get('end') is not None else duration), start), duration)
+    cut = edit.get('cut', 'none')
+    if cut == 'keep':
+        graph, length = f'[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[cut]', end - start
+    elif cut == 'remove':
+        parts = ([f'[0:a]atrim=end={start:.3f},asetpts=PTS-STARTPTS[p0]'] if start > 0 else []) + \
+                ([f'[0:a]atrim=start={end:.3f},asetpts=PTS-STARTPTS[p1]'] if end < duration else [])
+        if not parts:
+            raise RuntimeError('Cutting out the whole track leaves nothing.')
+        labels = ''.join(p[p.rindex('['):] for p in parts)
+        graph = ';'.join(parts) + f';{labels}concat=n={len(parts)}:v=0:a=1[cut]'
+        length = duration - (end - start)
+    else:
+        graph, length = '[0:a]anull[cut]', duration
+    after = []
+    fade_in, fade_out = min(float(edit.get('fade_in') or 0), length), min(float(edit.get('fade_out') or 0), length)
+    if fade_in > 0:
+        after.append(f'afade=t=in:st=0:d={fade_in:.3f}')
+    if fade_out > 0:
+        after.append(f'afade=t=out:st={max(0.0, length - fade_out):.3f}:d={fade_out:.3f}')
+    if float(edit.get('gain_db') or 0) and not edit.get('normalize'):
+        after.append(f'volume={float(edit["gain_db"]):.2f}dB')
+    graph += ';[cut]' + (','.join(after) or 'anull') + '[out]'
+    rate, channels = info.get('sample_rate') or 48000, info.get('channels') or 2
+    ffmpeg(['-i', source, '-filter_complex', graph, '-map', '[out]', '-ar', str(rate), '-ac', str(channels), '-c:a', 'pcm_s16le', target])
+    if edit.get('normalize'):
+        peak = peak_db(target)
+        if peak is not None and abs(peak + 0.1) > 0.05:
+            louder = target + '.louder.wav'
+            ffmpeg(['-i', target, '-af', f'volume={-0.1 - peak:.2f}dB', '-c:a', 'pcm_s16le', louder])
+            os.replace(louder, target)
+
+
+def reference_wav(source: str, target: str, seconds: float) -> str:
+    """A voice to clone as mono 44.1 kHz WAV, at most seconds long (the models read a few seconds to half a minute)."""
+    ffmpeg(['-i', source, '-vn', '-t', f'{seconds:.3f}', '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', target])
+    return target
+
+
+def wait_for(work, report, cancelled, stop, what: str = 'sound', interruptible: bool = True):
+    """Runs work (a call that blocks for minutes: a model starting, a voice being made) in a thread, telling Atelier the
+    request is alive meanwhile, and stops it (stop) when the owner cancels. An install is not interruptible: it ends
+    first, then the cancellation counts."""
+    box: dict = {}
+
+    def go():
+        try:
+            box['value'] = work()
+        except BaseException as error:  # noqa: B036 - handed to the caller's thread
+            box['error'] = error
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    started = time.time()
+    while thread.is_alive():
+        thread.join(1)
+        if interruptible and cancelled():
+            stop()
+            thread.join(30)
+            raise Cancelled()
+        if interruptible and time.time() - started > JOB_TIMEOUT:
+            stop()
+            raise RuntimeError(f'The {what} took more than {JOB_TIMEOUT // 60} minutes.')
+        report(None)
+    if 'error' in box:
+        raise box['error']
+    if cancelled():
+        raise Cancelled()
+    return box.get('value')
+
+
+def uv(*args: str, cwd: str | None = None, env: dict | None = None, timeout: float = 3600) -> str:
+    """uv, installed with pip when the runtime lacks it: it makes the voices' environments and installs into them."""
+    command = ['uv'] if shutil.which('uv') else [sys.executable, '-m', 'uv']
+    if command[0] != 'uv' and subprocess.run([*command, '--version'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        sh([sys.executable, '-m', 'pip', 'install', '-q', 'uv'], timeout=600)
+    return sh([*command, *args], cwd=cwd, env=env, timeout=timeout)
+
+
+class Sounds:
+    """The tracks a sound request starts from (the voice it clones, the song it remixes or sings again), downloaded from
+    Atelier in pieces as they are stored. Each: role (voice, source), path, transcript (what a voice says), duration."""
+
+    def __init__(self):
+        self.items: list[dict] = []
+        self.files: list[str] = []
+
+    @classmethod
+    def fetch(cls, worker: 'Worker', job: dict, folder: str, report) -> 'Sounds':
+        sounds = cls()
+        os.makedirs(folder, exist_ok=True)
+        entries = [e for e in job.get('inputs') or [] if e.get('kind') == 'audio']
+        total = sum(int(e.get('size') or 0) for e in entries)
+        done = 0
+        for entry in entries:
+            extension = AUDIO_EXTENSIONS.get(str(entry.get('mime') or '').split('/')[-1].split(';')[0], 'bin')
+            path = os.path.join(folder, f'atelier-{job["id"]}-{entry["index"]}.{extension}')
+            sounds.files.append(path)
+            size = int(entry.get('size') or 0)
+            with open(path, 'wb') as out:
+                offset = 0
+                while offset < size:
+                    data = worker.api.fetch('media', {'job': job['id'], 'index': entry['index'], 'offset': offset})
+                    if not data:
+                        raise RuntimeError('Atelier sent an empty piece of a track.')
+                    out.write(data)
+                    offset += len(data)
+                    done += len(data)
+                    report('preparing', done, total)
+            sounds.items.append({'role': entry.get('role'), 'path': path, 'transcript': str(entry.get('transcript') or '').strip(),
+                                 'duration': float(entry.get('duration') or 0)})
+        return sounds
+
+    def get(self, role: str) -> dict | None:
+        return next((s for s in self.items if s['role'] == role), None)
+
+    def clean(self) -> None:
+        for path in self.files:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def save_audio(source: list, prefix: str) -> dict:
+    """ComfyUI's SaveAudio (FLAC, whole quality): the worker turns it into the format asked for."""
+    return {'class_type': 'SaveAudio', 'inputs': {'audio': source, 'filename_prefix': prefix}}
+
+
+class ComfyMusic(Engine):
+    """A music model in ComfyUI. FILES: key -> (folder, name, url, GB); keys() picks those a request needs."""
+    kind = 'audio'
+    comfy = True
+    FILES: dict[str, tuple[str, str, str, float]] = {}
+
+    def keys(self, options: dict) -> list[str]:
+        return list(self.FILES)
+
+    def files(self, job: dict) -> list[tuple[str, str, str, float]]:
+        return [self.FILES[k] for k in self.keys(job.get('options') or {})]
+
+    def preload(self) -> list[tuple[str, str, str, float]]:
+        return [self.FILES[k] for k in self.keys({})]
+
+    def name(self, key: str) -> str:
+        return self.FILES[key][1]
+
+    def graph(self, worker: 'Worker', job: dict, seed: int, prefix: str, source: dict | None) -> tuple[dict, str]:
+        raise NotImplementedError
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        comfy = worker.comfy
+        sounds = Sounds.fetch(worker, job, os.path.join(worker.workdir, 'sounds'), report)
+        staged = None
+        try:
+            worker.make_room(self)
+            source = sounds.get('source')
+            if source is not None:
+                # LoadAudio reads from ComfyUI's input folder.
+                staged = f'atelier-{job["id"]}-source.wav'
+                audio_file(source['path'], os.path.join(comfy.input_dir(), staged))
+                source = {'name': staged, 'duration': source['duration'] or sound_probe(source['path'])['duration']}
+            seed = job['options'].get('seed')
+            seed = seed if isinstance(seed, int) else random.randint(0, 2 ** 53)
+            graph, output = self.graph(worker, job, seed, f'atelier/{job["id"]}', source)
+            return comfy.run(graph, output, report, cancelled, what='sound'), {'seed': seed}
+        finally:
+            sounds.clean()
+            if staged:
+                try:
+                    os.remove(os.path.join(comfy.input_dir(), staged))
+                except OSError:
+                    pass
+
+
+class AceStep(ComfyMusic):
+    """ACE-Step 1.5 (audio_ace_step_1_5_split; XL: audio_ace_step1_5_xl_turbo): the turbo model, 8 steps of euler at
+    CFG 1 on AuraFlow sampling (shift 3), its language model planning the song's audio codes first from the caption,
+    lyrics, tempo, key and meter. XL is the 4B model with its 4B planner. A remix starts from the track's own latent and
+    changes it as much as asked (denoise), without the planner (the template's advice with an audio reference)."""
+    id = 'ace-step-15'
+    label = 'ACE-Step 1.5'
+    min_mb = 14000
+    HF = 'https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/'
+    FILES = {
+        'turbo': ('diffusion_models', 'acestep_v1.5_turbo.safetensors', HF + 'diffusion_models/acestep_v1.5_turbo.safetensors', 4.46),
+        'xl': ('diffusion_models', 'acestep_v1.5_xl_turbo_bf16.safetensors', HF + 'diffusion_models/acestep_v1.5_xl_turbo_bf16.safetensors', 9.29),
+        'clip': ('text_encoders', 'qwen_0.6b_ace15.safetensors', HF + 'text_encoders/qwen_0.6b_ace15.safetensors', 1.11),
+        'planner': ('text_encoders', 'qwen_1.7b_ace15.safetensors', HF + 'text_encoders/qwen_1.7b_ace15.safetensors', 3.45),
+        'planner_xl': ('text_encoders', 'qwen_4b_ace15.safetensors', HF + 'text_encoders/qwen_4b_ace15.safetensors', 7.8),
+        'vae': ('vae', 'ace_1.5_vae.safetensors', HF + 'vae/ace_1.5_vae.safetensors', 0.32),
+    }
+
+    def keys(self, options: dict) -> list[str]:
+        return ['xl', 'clip', 'planner_xl', 'vae'] if options.get('quality') == 'xl' else ['turbo', 'clip', 'planner', 'vae']
+
+    def graph(self, worker: 'Worker', job: dict, seed: int, prefix: str, source: dict | None) -> tuple[dict, str]:
+        o = job['options']
+        p = o['prepared']
+        xl = o.get('quality') == 'xl'
+        remix = o.get('op') == 'remix' and source is not None
+        duration = min(600.0, source['duration']) if remix else float(p['duration'])
+        graph = {
+            '1': {'class_type': 'UNETLoader', 'inputs': {'unet_name': self.name('xl' if xl else 'turbo'), 'weight_dtype': 'default'}},
+            '2': {'class_type': 'DualCLIPLoader', 'inputs': {'clip_name1': self.name('clip'), 'clip_name2': self.name('planner_xl' if xl else 'planner'),
+                                                             'type': 'ace', 'device': 'default'}},
+            '3': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('vae')}},
+            '4': {'class_type': 'ModelSamplingAuraFlow', 'inputs': {'model': ['1', 0], 'shift': 3.0}},
+            '5': {'class_type': 'TextEncodeAceStepAudio1.5', 'inputs': {
+                'clip': ['2', 0], 'tags': p['tags'], 'lyrics': p['lyrics'], 'seed': seed, 'bpm': int(p['bpm']), 'duration': duration,
+                'timesignature': str(p['timesignature']), 'language': p['language'], 'keyscale': p['keyscale'], 'generate_audio_codes': not remix,
+                'cfg_scale': 2.0, 'temperature': 0.85, 'top_p': 0.9, 'top_k': 0, 'min_p': 0.0}},
+            '6': {'class_type': 'ConditioningZeroOut', 'inputs': {'conditioning': ['5', 0]}},
+            '8': {'class_type': 'KSampler', 'inputs': {'model': ['4', 0], 'seed': seed, 'steps': 8, 'cfg': 1.0, 'sampler_name': 'euler', 'scheduler': 'simple',
+                                                       'positive': ['5', 0], 'negative': ['6', 0], 'latent_image': ['7', 0],
+                                                       'denoise': float(o.get('strength', 0.6)) if remix else 1.0}},
+            '9': {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['8', 0], 'vae': ['3', 0]}},
+            '10': save_audio(['9', 0], prefix),
+        }
+        if remix:
+            graph['11'] = {'class_type': 'LoadAudio', 'inputs': {'audio': source['name']}}
+            graph['7'] = {'class_type': 'VAEEncodeAudio', 'inputs': {'audio': ['11', 0], 'vae': ['3', 0]}}
+        else:
+            graph['7'] = {'class_type': 'EmptyAceStep1.5LatentAudio', 'inputs': {'seconds': duration, 'batch_size': 1}}
+        return graph, '10'
+
+
+class YuE2(ComfyMusic):
+    """YuE2 3B in 8 bits (audio_yue2_text2music): it writes the song's score in ABC notation first (melody and chords,
+    or the melody only; or no score), then the music tokens, then 32 steps of dpm_2 decode them. A new style of a track
+    of the library (audio_yue2_music_cover) takes its melody with SheetSage2 instead of writing one."""
+    id = 'yue2'
+    label = 'YuE2 (3B)'
+    min_mb = 14000
+    HF = 'https://huggingface.co/Comfy-Org/YuE2/resolve/main/'
+    FILES = {
+        'model': ('checkpoints', 'yue2_3b_int8_convrot.safetensors', HF + 'checkpoints/yue2_3b_int8_convrot.safetensors', 3.69),
+        'sheetsage': ('audio_encoders', 'sheetsage2_bf16.safetensors', HF + 'audio_encoders/sheetsage2_bf16.safetensors', 1.29),
+    }
+
+    def keys(self, options: dict) -> list[str]:
+        return ['model', 'sheetsage'] if options.get('op') == 'restyle' else ['model']
+
+    def graph(self, worker: 'Worker', job: dict, seed: int, prefix: str, source: dict | None) -> tuple[dict, str]:
+        o = job['options']
+        p = o['prepared']
+        restyle = o.get('op') == 'restyle' and source is not None
+        plan = 'melody' if restyle else p.get('abc', 'full')
+        graph = {
+            '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': self.name('model')}},
+            '3': {'class_type': 'YuE2GenerateMusic', 'inputs': {
+                'clip': ['1', 1], 'style': p['style'], 'lyrics': p['lyrics'], 'abc': ['2', 0], 'seed': seed, 'mode': plan if plan in ('full', 'melody') else 'full',
+                'max_duration': float(p['max_duration']), 'temperature': 1.0, 'top_p': 0.95, 'top_k': 100, 'repetition_penalty': 1.2}},
+            '4': {'class_type': 'EmptyYuE2LatentAudio', 'inputs': {'seconds': ['3', 1], 'batch_size': 1}},
+            '5': {'class_type': 'ConditioningZeroOut', 'inputs': {'conditioning': ['3', 0]}},
+            '6': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'seed': seed, 'steps': 32, 'cfg': 1.0, 'sampler_name': 'dpm_2', 'scheduler': 'sgm_uniform',
+                                                       'positive': ['3', 0], 'negative': ['5', 0], 'latent_image': ['4', 0], 'denoise': 1.0}},
+            '7': {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['6', 0], 'vae': ['1', 2]}},
+            '8': save_audio(['7', 0], prefix),
+        }
+        if restyle:
+            graph['9'] = {'class_type': 'AudioEncoderLoader', 'inputs': {'audio_encoder_name': self.name('sheetsage')}}
+            graph['10'] = {'class_type': 'LoadAudio', 'inputs': {'audio': source['name']}}
+            graph['2'] = {'class_type': 'SheetSage2AudioToABC', 'inputs': {'audio_encoder': ['9', 0], 'audio': ['10', 0], 'mode': 'melody'}}
+        elif plan in ('full', 'melody'):
+            graph['2'] = {'class_type': 'YuE2GenerateABC', 'inputs': {
+                'clip': ['1', 1], 'style': p['style'], 'lyrics': p['lyrics'], 'seed': seed, 'mode': plan, 'max_abc_tokens': 8192, 'temperature': 0.7,
+                'top_p': 0.9, 'top_k': 30, 'repetition_penalty': 1.005, 'penalty_window': 100}}
+        else:
+            graph['3']['inputs']['abc'] = ''
+        return graph, '8'
+
+
+class MiniMaxMusic3(ComfyMusic):
+    """MiniMax Music 3 (audio_minimax_music_3): its text encoder writes the song's acoustic plan from the caption (Global
+    Metadata, Vocal Details, Arrangement) and the lyrics, then 30 steps of euler at CFG 1.7 make it. The 8-bit model
+    fits an L4; on a GPU under 40 GB the sound is decoded in tiles, as the template does to save memory."""
+    id = 'minimax-music3'
+    label = 'MiniMax Music 3'
+    min_mb = 20000
+    HF = 'https://huggingface.co/Comfy-Org/MiniMax-Music-3/resolve/main/'
+    FILES = {
+        'int8': ('diffusion_models', 'minimax_music3_dit_int8_convrot.safetensors', HF + 'diffusion_models/minimax_music3_dit_int8_convrot.safetensors', 2.33),
+        'fp16': ('diffusion_models', 'minimax_music3_dit_fp16.safetensors', HF + 'diffusion_models/minimax_music3_dit_fp16.safetensors', 4.58),
+        'clip': ('text_encoders', 'minimax_music3_text_encoder_pruned_int8_convrot.safetensors',
+                 HF + 'text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors', 8.57),
+        'vae': ('vae', 'minimax_music3_dav.safetensors', HF + 'vae/minimax_music3_dav.safetensors', 0.21),
+    }
+
+    def keys(self, options: dict) -> list[str]:
+        return ['fp16' if options.get('quality') == 'fp16' else 'int8', 'clip', 'vae']
+
+    def graph(self, worker: 'Worker', job: dict, seed: int, prefix: str, source: dict | None) -> tuple[dict, str]:
+        o = job['options']
+        p = o['prepared']
+        tiled = not worker.vram or worker.vram < 40000
+        return {
+            '1': {'class_type': 'UNETLoader', 'inputs': {'unet_name': self.name('fp16' if o.get('quality') == 'fp16' else 'int8'), 'weight_dtype': 'default'}},
+            '2': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': self.name('clip'), 'type': 'minimax', 'device': 'default'}},
+            '3': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('vae')}},
+            '4': {'class_type': 'MiniMaxMusic3TextEncode', 'inputs': {'clip': ['2', 0], 'caption': p['caption'], 'lyrics': p['lyrics'], 'seed': seed,
+                                                                      'max_duration': float(p['max_duration']), 'cfg_scale': 1.7, 'top_k': 50}},
+            '5': {'class_type': 'EmptyMiniMaxMusic3LatentAudio', 'inputs': {'seconds': ['4', 1], 'batch_size': 1}},
+            '6': {'class_type': 'ConditioningZeroOut', 'inputs': {'conditioning': ['4', 0]}},
+            '7': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'seed': seed, 'steps': 30, 'cfg': 1.7, 'sampler_name': 'euler', 'scheduler': 'simple',
+                                                       'positive': ['4', 0], 'negative': ['6', 0], 'latent_image': ['5', 0], 'denoise': 1.0}},
+            '8': ({'class_type': 'VAEDecodeAudioTiled', 'inputs': {'samples': ['7', 0], 'vae': ['3', 0], 'tile_size': 1536, 'overlap': 64}} if tiled
+                  else {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['7', 0], 'vae': ['3', 0]}}),
+            '9': save_audio(['8', 0], prefix),
+        }, '9'
+
+
+class StableAudio3(ComfyMusic):
+    """Stable Audio 3 Medium (audio_stable_audio_3_medium): the T5Gemma encoder reads the prompt (TrackType: Music,
+    Instrument or SFX, as Stability's prompting guide advises), 8 steps of lcm at CFG 1 make the length asked for."""
+    id = 'stable-audio-3'
+    label = 'Stable Audio 3 Medium'
+    min_mb = 14000
+    HF = 'https://huggingface.co/Comfy-Org/stable-audio-3/resolve/main/'
+    FILES = {
+        'model': ('checkpoints', 'stable_audio_3_medium.safetensors', HF + 'checkpoints/stable_audio_3_medium.safetensors', 8.59),
+        'clip': ('text_encoders', 't5gemma_b_b_ul2.safetensors', HF + 'text_encoders/t5gemma_b_b_ul2.safetensors', 1.11),
+    }
+
+    def graph(self, worker: 'Worker', job: dict, seed: int, prefix: str, source: dict | None) -> tuple[dict, str]:
+        p = job['options']['prepared']
+        return {
+            '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': self.name('model')}},
+            '2': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': self.name('clip'), 'type': 'stable_audio', 'device': 'default'}},
+            '3': {'class_type': 'CLIPTextEncode', 'inputs': {'clip': ['2', 0], 'text': p['prompt']}},
+            '4': {'class_type': 'CLIPTextEncode', 'inputs': {'clip': ['2', 0], 'text': ''}},
+            '5': {'class_type': 'EmptyLatentAudio', 'inputs': {'seconds': float(p['seconds']), 'batch_size': 1}},
+            '6': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'seed': seed, 'steps': 8, 'cfg': 1.0, 'sampler_name': 'lcm', 'scheduler': 'simple',
+                                                       'positive': ['3', 0], 'negative': ['4', 0], 'latent_image': ['5', 0], 'denoise': 1.0}},
+            '7': {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['6', 0], 'vae': ['1', 2]}},
+            '8': save_audio(['7', 0], prefix),
+        }, '8'
+
+
+# The voices' own servers. This one serves Qwen3-TTS, VoxCPM2 and Higgs Audio v3 through their Python packages; it runs
+# with the model's environment (python atelier_voice.py <model> <port>), loads the model once and answers on 127.0.0.1.
+VOICE_RUNNER = r'''"""A voice model of Atelier's GPU worker, in its own Python environment, answering on 127.0.0.1 only.
+GET /health; POST /speak {text, voice, preset, instruct, language, reference, transcript, seed, out}: writes out (WAV)."""
+import json
+import re
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import numpy as np
+import soundfile as sf
+import torch
+
+ENGINE, PORT = sys.argv[1], int(sys.argv[2])
+# The direction a text starts with: Higgs' tags (<|emotion:awe|>), VoxCPM2's description in parentheses.
+LEAD = re.compile(r'^\s*((?:<\|[^|]*\|>)+|\([^)]{0,800}\))')
+
+
+def dtype():
+    return torch.bfloat16 if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+
+
+def pieces(text, limit=600):
+    """A long text in pieces of about limit characters, cut after sentences, each with the text's leading direction,
+    so no piece runs past what the model makes in one go."""
+    match = LEAD.match(text)
+    lead, rest = (match.group(1), text[match.end():]) if match else ('', text)
+    out, current = [], ''
+    for sentence in re.split(r'(?<=[.!?…])\s+|\n{2,}', rest.strip()):
+        if current and len(current) + len(sentence) + 1 > limit:
+            out.append(current)
+            current = sentence
+        else:
+            current = (current + ' ' + sentence).strip()
+    if current:
+        out.append(current)
+    return [lead + p for p in out] or [lead]
+
+
+class Qwen:
+    """Qwen3-TTS 1.7B: CustomVoice for its ready voices (with an instruction), VoiceDesign for a voice described in
+    words, Base to clone (3 s or more, with the words said for the closest copy). One loaded at a time."""
+    REPOS = {'preset': 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', 'design': 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign', 'clone': 'Qwen/Qwen3-TTS-12Hz-1.7B-Base'}
+
+    def __init__(self):
+        self.kind, self.model = None, None
+
+    def load(self, kind):
+        if self.kind != kind:
+            from qwen_tts import Qwen3TTSModel
+            self.model = None
+            torch.cuda.empty_cache()
+            self.model = Qwen3TTSModel.from_pretrained(self.REPOS[kind], device_map='cuda:0', dtype=dtype(), attn_implementation='sdpa')
+            self.kind = kind
+        return self.model
+
+    def say(self, r, text):
+        model = self.load(r['voice'])
+        kw = {'text': text, 'language': r.get('language') or 'Auto'}
+        if r['voice'] == 'preset':
+            kw['speaker'] = r.get('preset') or 'Vivian'
+            if r.get('instruct'):
+                kw['instruct'] = r['instruct']
+            wavs, rate = model.generate_custom_voice(**kw)
+        elif r['voice'] == 'design':
+            wavs, rate = model.generate_voice_design(instruct=r.get('instruct') or '', **kw)
+        else:
+            words = r.get('transcript') or ''
+            wavs, rate = model.generate_voice_clone(ref_audio=r['reference'], ref_text=words or None, x_vector_only_mode=not words, **kw)
+        return np.asarray(wavs[0], dtype=np.float32).reshape(-1), rate
+
+
+class Vox:
+    """VoxCPM2: a voice described in parentheses before the text, or cloned from a clip (with its words and no
+    direction it continues the clip, so the rhythm and emotion come too)."""
+
+    def __init__(self):
+        from voxcpm import VoxCPM
+        self.model = VoxCPM.from_pretrained('openbmb/VoxCPM2', load_denoiser=False)
+
+    def say(self, r, text):
+        kw = {'text': text, 'cfg_value': 2.0, 'inference_timesteps': 10}
+        if r.get('reference'):
+            kw['reference_wav_path'] = r['reference']
+            if r.get('transcript') and not LEAD.match(text):
+                kw.update(prompt_wav_path=r['reference'], prompt_text=r['transcript'])
+        return np.asarray(self.model.generate(**kw), dtype=np.float32).reshape(-1), self.model.tts_model.sample_rate
+
+
+class Higgs:
+    """Higgs Audio v3 4B through its transformers port (the one Higgs Audio Studio uses): tags for emotion, style,
+    sounds and prosody inside the text; a clone from a clip, closer with the words it says."""
+    REPO = 'multimodalart/higgs-audio-v3-tts-4b-transformers'
+
+    def __init__(self):
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        self.tokenizer = AutoTokenizer.from_pretrained(self.REPO)
+        self.model = AutoModelForCausalLM.from_pretrained(self.REPO, trust_remote_code=True, dtype=dtype()).to('cuda').eval()
+
+    def say(self, r, text):
+        kw = {'max_new_tokens': min(4096, 25 * (12 + len(text) // 10)), 'temperature': 0.8, 'top_p': 0.8, 'top_k': 30}
+        if r.get('reference'):
+            data, rate = sf.read(r['reference'], dtype='float32', always_2d=True)
+            kw.update(reference_audio=torch.from_numpy(data).mean(dim=1), reference_sample_rate=rate)
+            if r.get('transcript'):
+                kw['reference_text'] = r['transcript']
+        with torch.no_grad():
+            audio = self.model.generate_speech(text, self.tokenizer, **kw)
+        return audio.float().cpu().numpy().reshape(-1), int(getattr(self.model.config, 'sample_rate', 24000))
+
+
+model = {'qwen3-tts': Qwen, 'voxcpm2': Vox, 'higgs-v3': Higgs}[ENGINE]()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.answer(200, {'ok': True}) if self.path == '/health' else self.answer(404, {'error': 'Not found'})
+
+    def do_POST(self):
+        if self.path != '/speak':
+            return self.answer(404, {'error': 'Not found'})
+        try:
+            r = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+            if r.get('seed') is not None:
+                torch.manual_seed(int(r['seed']))
+                np.random.seed(int(r['seed']) % 2 ** 32)
+            parts, rate = [], 24000
+            for text in pieces(r['text']):
+                wav, rate = model.say(r, text)
+                parts += [wav, np.zeros(int(rate * 0.25), dtype=np.float32)]
+            sf.write(r['out'], np.concatenate(parts[:-1]), rate)
+            self.answer(200, {'rate': rate})
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            self.answer(500, {'error': 'The GPU ran out of memory: try a shorter text or a GPU with more memory.'})
+        except Exception as error:
+            traceback.print_exc()
+            self.answer(500, {'error': (type(error).__name__ + ': ' + str(error))[:600]})
+
+
+print('ready', flush=True)
+HTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
+'''
+
+
+class VoiceEngine(Engine):
+    """A voice model outside ComfyUI: its own Python environment (the runtime's PyTorch under the model's packages),
+    made on its first request in the session, and a server on 127.0.0.1 that keeps the model loaded for the next ones."""
+    kind = 'audio'
+    port = 0
+    HEALTH = '/health'
+    # Its first start downloads the model, and some compile kernels.
+    STARTUP = 30 * 60
+    # The longest voice clip it clones from (seconds).
+    REFERENCE_SECONDS = 30.0
+    PACKAGES: tuple[str, ...] = ()
+
+    def __init__(self):
+        self.process: subprocess.Popen | None = None
+        self.home = ''
+
+    def place(self, worker: 'Worker') -> None:
+        if not self.home:
+            self.home = os.path.join(os.path.dirname(os.path.abspath(worker.workdir)), 'atelier-voices', self.id)
+            os.makedirs(self.home, exist_ok=True)
+
+    @property
+    def python(self) -> str:
+        return os.path.join(self.home, 'venv', 'bin', 'python')
+
+    @property
+    def log_path(self) -> str:
+        return os.path.join(self.home, 'server.log')
+
+    def env(self, worker: 'Worker') -> dict:
+        env = dict(os.environ)
+        token = worker.downloads.hf_token if worker.downloads is not None else None
+        if token:
+            env['HF_TOKEN'] = token
+        return env
+
+    def spec(self) -> str:
+        return json.dumps([VERSION, self.PACKAGES])
+
+    def installed(self) -> bool:
+        try:
+            with open(os.path.join(self.home, 'installed.json')) as f:
+                return f.read() == self.spec()
+        except OSError:
+            return False
+
+    def venv(self, *packages: str) -> None:
+        if not os.path.isfile(self.python):
+            uv('venv', '--python', sys.executable, '--system-site-packages', os.path.join(self.home, 'venv'), timeout=600)
+        if packages:
+            uv('pip', 'install', '--python', self.python, *packages)
+
+    def install(self, worker: 'Worker') -> None:
+        self.venv(*self.PACKAGES)
+
+    def command(self, worker: 'Worker') -> tuple[list[str], str]:
+        raise NotImplementedError
+
+    def alive(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def stop(self) -> None:
+        if self.alive():
+            self.process.terminate()
+            try:
+                self.process.wait(20)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None
+
+    def log_tail(self, lines: int = 12) -> str:
+        try:
+            with open(self.log_path, 'rb') as f:
+                f.seek(max(0, os.path.getsize(self.log_path) - 20000))
+                text = f.read().decode('utf-8', 'replace')
+            return ' | '.join(line.strip() for line in text.strip().splitlines()[-lines:])[-900:]
+        except OSError:
+            return ''
+
+    def url(self, path: str) -> str:
+        return f'http://127.0.0.1:{self.port}{path}'
+
+    def get(self, path: str, timeout: float = 30):
+        with urllib.request.urlopen(self.url(path), timeout=timeout) as response:
+            return json.loads(response.read() or b'{}')
+
+    def post(self, path: str, body: dict, timeout: float = JOB_TIMEOUT) -> bytes:
+        request = urllib.request.Request(self.url(path), data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            text = error.read().decode('utf-8', 'replace')
+            try:
+                detail = json.loads(text)
+                text = detail.get('error') or detail.get('detail') or detail.get('message') or text
+            except (ValueError, AttributeError):
+                pass
+            raise RuntimeError(f'{self.label}: {str(text)[:600]}') from None
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            if not self.alive():
+                raise RuntimeError(f'{self.label} stopped while making the voice (often out of memory): ' + self.log_tail()) from None
+            raise RuntimeError(f'{self.label} did not answer: {error}') from None
+
+    def start(self, worker: 'Worker', report, cancelled) -> None:
+        """Installs the environment (once per runtime) and starts the server, waiting until it answers."""
+        self.place(worker)
+        if self.alive():
+            return
+        if not self.installed():
+            report('download', message=f'Installing {self.label} in this runtime (once per session)')
+            worker.say(f'Installing {self.label}', 'busy')
+            wait_for(lambda: self.install(worker), report, cancelled, lambda: None, interruptible=False)
+            with open(os.path.join(self.home, 'installed.json'), 'w') as f:
+                f.write(self.spec())
+        report('loading')
+        args, cwd = self.command(worker)
+        log(f'Starting {self.label}.')
+        logfile = open(self.log_path, 'ab')
+        self.process = subprocess.Popen(args, cwd=cwd, env=self.env(worker), stdout=logfile, stderr=subprocess.STDOUT)
+        until = time.time() + self.STARTUP
+
+        def ready():
+            while time.time() < until:
+                if self.process is None or self.process.poll() is not None:
+                    raise RuntimeError(f'{self.label} stopped while starting: ' + self.log_tail())
+                try:
+                    self.get(self.HEALTH, timeout=5)
+                    return
+                except Exception:
+                    time.sleep(3)
+            self.stop()
+            raise RuntimeError(f'{self.label} did not start in {self.STARTUP // 60} minutes: ' + self.log_tail())
+
+        wait_for(ready, report, cancelled, self.stop)
+
+    def speak(self, worker: 'Worker', job: dict, reference: dict | None, seed: int, out: str) -> None:
+        raise NotImplementedError
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        folder = os.path.join(worker.workdir, 'sounds')
+        sounds = Sounds.fetch(worker, job, folder, report)
+        try:
+            worker.make_room(self)
+            self.start(worker, report, cancelled)
+            voice = sounds.get('voice')
+            reference = None
+            if voice is not None:
+                path = reference_wav(voice['path'], os.path.join(folder, f'atelier-{job["id"]}-voice.wav'), self.REFERENCE_SECONDS)
+                sounds.files.append(path)
+                reference = {'path': path, 'transcript': voice['transcript']}
+            seed = job['options'].get('seed')
+            seed = seed % 2 ** 32 if isinstance(seed, int) else random.randint(0, 2 ** 31 - 1)
+            out = os.path.join(worker.workdir, f'voice-{job["id"]}.wav')
+            report('generating')
+            wait_for(lambda: self.speak(worker, job, reference, seed, out), report, cancelled, self.stop, what='voice')
+            if not os.path.isfile(out) or os.path.getsize(out) < 100:
+                raise RuntimeError(f'{self.label} made no sound.')
+            return out, {'seed': seed}
+        finally:
+            sounds.clean()
+
+
+class RunnerVoice(VoiceEngine):
+    """A voice served by VOICE_RUNNER with the model's Python package."""
+
+    def command(self, worker: 'Worker') -> tuple[list[str], str]:
+        script = os.path.join(self.home, 'atelier_voice.py')
+        with open(script, 'w') as f:
+            f.write(VOICE_RUNNER)
+        return [self.python, script, self.id, str(self.port)], self.home
+
+    def speak(self, worker: 'Worker', job: dict, reference: dict | None, seed: int, out: str) -> None:
+        o, p = job['options'], job['options']['prepared']
+        self.post('/speak', {'text': p['text'], 'voice': o.get('voice'), 'preset': o.get('preset'), 'instruct': p.get('instruct', ''),
+                             'language': p.get('language_name') or 'Auto', 'reference': reference['path'] if reference else None,
+                             'transcript': reference['transcript'] if reference else '', 'seed': seed, 'out': out})
+
+
+class Qwen3Tts(RunnerVoice):
+    id = 'qwen3-tts'
+    label = 'Qwen3-TTS (1.7B)'
+    min_mb = 14000
+    port = 8791
+    PACKAGES = ('qwen-tts', 'soundfile')
+
+
+class VoxCpm2(RunnerVoice):
+    id = 'voxcpm2'
+    label = 'VoxCPM2 (2B)'
+    min_mb = 14000
+    port = 8792
+    PACKAGES = ('voxcpm', 'soundfile')
+
+
+class Higgs3(RunnerVoice):
+    id = 'higgs-v3'
+    label = 'Higgs Audio v3 (4B)'
+    min_mb = 20000
+    port = 8793
+    PACKAGES = ('transformers>=5.5', 'accelerate', 'soundfile', 'sentencepiece', 'protobuf')
+
+
+def b64file(path: str) -> str:
+    with open(path, 'rb') as f:
+        return base64.b64encode(f.read()).decode()
+
+
+class FishDrama3(VoiceEngine):
+    """Fish Audio Drama 3 with fish-speech's own API server (tools/api_server.py), weights from fishaudio/drama-3. It needs
+    48 GB or more (FP8 experts); cues in brackets go inside the text, and a clone takes the words its clip says."""
+    id = 'fish-drama3'
+    label = 'Fish Audio Drama 3'
+    min_mb = 70000
+    port = 8794
+    HEALTH = '/v1/health'
+    STARTUP = 45 * 60
+    REPO = 'https://github.com/fishaudio/fish-speech'
+    PACKAGES = ('fish-speech', 'drama-3')
+
+    @property
+    def code(self) -> str:
+        return os.path.join(self.home, 'fish-speech')
+
+    def install(self, worker: 'Worker') -> None:
+        if not os.path.isfile(os.path.join(self.code, 'pyproject.toml')):
+            sh(['git', 'clone', '--quiet', '--depth', '1', self.REPO, self.code], timeout=900)
+        if shutil.which('apt-get'):
+            # Its audio packages build against these (fish-speech's installation guide).
+            sh(['apt-get', 'install', '-y', '-qq', 'portaudio19-dev', 'libsox-dev'], timeout=900, check=False)
+        self.venv('-e', self.code, 'huggingface_hub')
+        fetch = ("import os,sys;from huggingface_hub import snapshot_download,hf_hub_download;d=sys.argv[1];"
+                 "snapshot_download('fishaudio/drama-3',local_dir=os.path.join(d,'drama-3'));"
+                 "os.path.isfile(os.path.join(d,'drama-3','codec.pth')) or hf_hub_download('fishaudio/s2-pro','codec.pth',local_dir=os.path.join(d,'s2-pro'))")
+        subprocess.run([self.python, '-c', fetch, os.path.join(self.code, 'checkpoints')], env=self.env(worker), check=True, timeout=7200,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+    def command(self, worker: 'Worker') -> tuple[list[str], str]:
+        return [self.python, 'tools/api_server.py', '--listen', f'127.0.0.1:{self.port}', '--llama-checkpoint-path', 'checkpoints/drama-3',
+                '--device', 'cuda:0'], self.code
+
+    def speak(self, worker: 'Worker', job: dict, reference: dict | None, seed: int, out: str) -> None:
+        p = job['options']['prepared']
+        body = {'text': p['text'], 'format': 'wav', 'seed': seed, 'normalize': True, 'references': []}
+        if reference is not None:
+            body['references'] = [{'audio': b64file(reference['path']), 'text': reference['transcript']}]
+        with open(out, 'wb') as f:
+            f.write(self.post('/v1/tts', body))
+
+
+class Zonos3(VoiceEngine):
+    """ZONOS3-Mini with Zyphra's own CUDA server (servers/sgl, on Mini-SGLang): ready voices by id, a clone from a clip
+    without its words, and doses of emotion and delivery (its steering controls). Its first start compiles kernels."""
+    id = 'zonos3-mini'
+    label = 'ZONOS3-Mini'
+    min_mb = 20000
+    port = 1919
+    HEALTH = '/v2/health'
+    STARTUP = 45 * 60
+    REFERENCE_SECONDS = 60.0
+    REPO = 'https://github.com/Zyphra/ZONOS3'
+    PACKAGES = ('ZONOS3', 'sgl')
+    LANGUAGES = {'pt_br': 'Portuguese', 'en_us': 'English', 'es': 'Spanish', 'fr_fr': 'French', 'it': 'Italian', 'de': 'German', 'ja': 'Japanese',
+                 'ko': 'Korean', 'cmn': 'Chinese', 'ru': 'Russian'}
+
+    @property
+    def code(self) -> str:
+        return os.path.join(self.home, 'ZONOS3')
+
+    def env(self, worker: 'Worker') -> dict:
+        env = super().env(worker)
+        # Its scripts look for the CUDA toolkit in /usr/local/cuda-12.8; Colab has it in /usr/local/cuda.
+        if not os.path.isdir(env.get('CUDA_HOME') or '/usr/local/cuda-12.8') and os.path.isdir('/usr/local/cuda'):
+            env['CUDA_HOME'] = '/usr/local/cuda'
+        return env
+
+    def install(self, worker: 'Worker') -> None:
+        if not os.path.isfile(os.path.join(self.code, 'pyproject.toml')):
+            sh(['git', 'clone', '--quiet', '--depth', '1', '--recurse-submodules', '--shallow-submodules', self.REPO, self.code], timeout=1800)
+        uv('sync', '--locked', '--all-packages', cwd=self.code, env=self.env(worker), timeout=3600)
+
+    def command(self, worker: 'Worker') -> tuple[list[str], str]:
+        return ['bash', 'servers/sgl/scripts/serve.sh', '--port', str(self.port)], self.code
+
+    def voice_id(self, preset: str | None, language: str) -> str | None:
+        try:
+            ids = [str(s.get('id')) for s in self.get('/v2/speakers').get('speakers') or []]
+        except Exception:
+            return None
+        if preset and preset in ids:
+            return preset
+        name = self.LANGUAGES.get(language, '')
+        short = language.split('_')[0]
+        return next((i for i in ids if name and i.startswith(name + '/')), None) or next((i for i in ids if f'_{short}_' in i), None) or (ids[0] if ids else None)
+
+    def speak(self, worker: 'Worker', job: dict, reference: dict | None, seed: int, out: str) -> None:
+        o, p = job['options'], job['options']['prepared']
+        body = {'text': p['text'], 'language': p.get('language_code') or 'en_us', 'format': 'wav', 'stream': False, 'seed': seed}
+        if p.get('controls'):
+            body['controls'] = p['controls']
+        if reference is not None:
+            body['speaker_audio_base64'] = b64file(reference['path'])
+        else:
+            voice = self.voice_id(o.get('preset'), body['language'])
+            if voice:
+                body['speaker_embedding_id'] = voice
+        with open(out, 'wb') as f:
+            f.write(self.post('/v2/generate', body))
+
+
+class SoundEdit(Engine):
+    """Cuts, fades and volume (Atelier's sound editor, for clients without the page's: MCP edit_audio), made with ffmpeg
+    on the track as it is stored: no model and no GPU memory."""
+    id = 'edit'
+    label = 'Sound editor'
+    kind = 'audio'
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        sounds = Sounds.fetch(worker, job, os.path.join(worker.workdir, 'sounds'), report)
+        try:
+            source = sounds.get('source') or (sounds.items[0] if sounds.items else None)
+            if source is None:
+                raise RuntimeError('The track to edit did not come with the request.')
+            report('generating')
+            path = os.path.join(worker.workdir, f'edit-{job["id"]}.wav')
+            edit_sound(source['path'], path, job['options'].get('edit') or {}, sound_probe(source['path']))
+            return path, {}
+        finally:
+            sounds.clean()
+
+
+class FakeSound(Engine):
+    """A stand-in for a voice or music model that makes a tone with ffmpeg, for checking the worker and Atelier without
+    a GPU. It downloads the tracks the request starts from, as the models do (digests: what it got)."""
+    kind = 'audio'
+
+    def __init__(self, engine: str, steps: int = 3, pause: float = 0.2):
+        self.id = engine
+        self.label = f'Test tone ({engine})'
+        self.steps = steps
+        self.pause = pause
+        self.digests: list[str] = []
+        self.options: dict = {}
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        o = job['options']
+        p = o.get('prepared') or {}
+        if 'fail' in (p.get('text') or p.get('shown') or ''):
+            raise RuntimeError('The test asked this request to fail.')
+        self.options = o
+        sounds = Sounds.fetch(worker, job, os.path.join(worker.workdir, 'sounds'), report)
+        try:
+            self.digests = []
+            for item in sounds.items:
+                with open(item['path'], 'rb') as f:
+                    self.digests.append(hashlib.sha256(f.read()).hexdigest())
+            report('loading')
+            for step in range(1, self.steps + 1):
+                time.sleep(self.pause)
+                if cancelled():
+                    raise Cancelled()
+                report('generating', step, self.steps)
+            seconds = min(float(o.get('seconds') or 0) or 1.0 + len(p.get('text') or '') / 40, 4.0)
+            path = os.path.join(worker.workdir, f'tone-{job["id"]}.wav')
+            ffmpeg(['-f', 'lavfi', '-i', f'sine=frequency={220 if o.get("mode") == "voice" else 330}:sample_rate=48000:duration={seconds:.2f}',
+                    '-ac', '2', '-c:a', 'pcm_s16le', path], timeout=60)
+        finally:
+            sounds.clean()
+        return path, {'seed': o.get('seed') if isinstance(o.get('seed'), int) else 1234}
+
+
+SOUND_ENGINES = {'ace-step-15': AceStep, 'yue2': YuE2, 'minimax-music3': MiniMaxMusic3, 'stable-audio-3': StableAudio3, 'higgs-v3': Higgs3,
+                 'voxcpm2': VoxCpm2, 'qwen3-tts': Qwen3Tts, 'fish-drama3': FishDrama3, 'zonos3-mini': Zonos3}
+
+
+ENGINES = {'h3': H3, 'h3-image': H3Image, **SOUND_ENGINES, 'edit': SoundEdit}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1768,6 +2742,7 @@ class Worker:
         self.piece = 8 << 20
         self.max_bytes = 0
         self.gpu = ''
+        self.vram = 0
         self.done = 0
         self.ended = threading.Event()
         self.revoked = False
@@ -1801,9 +2776,16 @@ class Worker:
         """Works until the runtime should turn off; returns why."""
         name, memory, _ = gpu_info()
         self.gpu = name or 'CPU'
+        self.vram = memory
         self.state.set(gpu=self.gpu, vram=memory or None, engines=sorted(self.engines))
-        # The real models only: the test patterns run anywhere. Checked before installing or downloading anything.
-        problem = gpu_problem(name, memory) if self.comfy is not None else ''
+        # The real models only: the test patterns run anywhere. Checked before installing or downloading anything. A model
+        # the GPU can't hold is left out (a T4 runs the voices and most songs, not the videos); none at all stops here.
+        problem = gpu_problem(name, memory, list(self.engines.values()))
+        if not problem:
+            small = sorted(k for k, e in self.engines.items() if e.min_mb > memory)
+            if small:
+                log(f'This GPU is too small for {", ".join(small)}: their requests wait for a larger one.')
+                self.engines = {k: e for k, e in self.engines.items() if e.min_mb <= memory}
         if problem:
             self.state.set(phase='setup', message=problem[:300])
         hello = self.api.call('hello')
@@ -1819,6 +2801,8 @@ class Worker:
         self.state.set(engines=sorted(self.engines))
         threading.Thread(target=self.pulse, daemon=True).start()
         try:
+            if self.comfy is not None and not any(e.comfy for e in self.engines.values()):
+                self.comfy = None
             if self.comfy is not None:
                 self.comfy.install(lambda m: self.say(m, 'setup'))
                 self.comfy.start(lambda m: self.say(m, 'setup'))
@@ -1834,6 +2818,9 @@ class Worker:
             return self.loop()
         finally:
             self.ended.set()
+            for engine in self.engines.values():
+                if isinstance(engine, VoiceEngine):
+                    engine.stop()
 
     def loop(self) -> str:
         idle_since = time.time()
@@ -1851,7 +2838,11 @@ class Worker:
             if time.time() - self.api.last_contact > max(limit, 600):
                 return 'unreachable'
             try:
-                answer = self.api.call('claim', {'engines': sorted(self.engines), 'wait': int(max(1, min(20, limit - idle)))}, timeout=60, attempts=3)
+                claim = {'engines': sorted(self.engines), 'wait': int(max(1, min(20, limit - idle)))}
+                if self.vram > 0:
+                    # A voice or a song whose model (at the quality asked for) needs more memory stays for a larger GPU.
+                    claim['vram'] = int(self.vram)
+                answer = self.api.call('claim', claim, timeout=60, attempts=3)
             except Revoked:
                 return 'revoked'
             except Exception as error:
@@ -1873,15 +2864,20 @@ class Worker:
     def process(self, job: dict) -> None:
         o = job.get('options') or {}
         engine = self.engines.get(o.get('engine', ''))
-        picture = job.get('kind') == 'image'
+        kind = job.get('kind') if job.get('kind') in ('image', 'audio') else 'video'
+        picture, sound = kind == 'image', kind == 'audio'
+        making = {'image': 'picture', 'audio': 'sound', 'video': 'video'}[kind]
         started = time.time()
         if picture:
             log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {job.get("operation", "generate")}, '
                 f'{o.get("quality")} (about {o.get("megapixels")} MP), {job.get("images", 0)} picture(s), {len(o.get("loras") or [])} LoRA(s).')
+        elif sound:
+            log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {job.get("operation") or o.get("mode")}, '
+                f'{o.get("quality") or "standard"}, {len(job.get("inputs") or [])} track(s) to start from.')
         else:
             log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {o.get("mode")}, {o.get("seconds")} s, '
                 f'{o.get("resolution")}, {o.get("quality")}.')
-        self.state.set(phase='busy', message='Making a picture' if picture else 'Making a video', making='picture' if picture else 'video', progress=None)
+        self.state.set(phase='busy', message='Making a ' + making, making=making, progress=None)
         cancel = {'wanted': False}
         last = {'at': 0.0, 'phase': None}
 
@@ -1922,20 +2918,31 @@ class Worker:
                 if any(not self.downloads.complete(f, n) for f, n, _, _ in files):
                     report('download', 0, 1)
                     self.downloads.ensure(files, lambda _p, done, total: report('download', int(done // 1048576), int(total // 1048576)))
-            if picture != (getattr(engine, 'kind', 'video') == 'image'):
-                raise RuntimeError(f'{engine.label} does not make {"pictures" if picture else "videos"}.')
+            if kind != getattr(engine, 'kind', 'video'):
+                raise RuntimeError(f'{engine.label} does not make {making}s.')
             path, extra = engine.make(self, job, report, lambda: cancel['wanted'])
             if cancel['wanted']:
                 raise Cancelled()
-            info = {} if picture else probe(path)
+            if sound:
+                # In the format asked for, with a picture of its wave for the cover (an edit keeps its track's cover).
+                made = path
+                path = export_sound(made, str(o.get('format') or 'mp3'), os.path.join(self.workdir, f'sound-{job["id"]}'))
+                if path != made:
+                    os.remove(made)
+                info = sound_probe(path)
+                cover = '' if engine.id == 'edit' else waveform(path, self.workdir, job['id'])
+            else:
+                info = {} if picture else probe(path)
             report('uploading', 0, 1)
-            upload = self.upload(job['id'], path, report, picture)
+            upload = self.upload(job['id'], path, report, kind)
             took = int(time.time() - started)
             result = self.api.call('finish', {'job': job['id'], 'upload': upload, 'took': took, 'gpu': self.gpu, **info, **extra,
-                                              **({} if picture else {'poster': poster(path, self.workdir)})})
+                                              **({'poster': cover} if sound else {} if picture else {'poster': poster(path, self.workdir)})})
             self.state.set(loaded=engine.id)
             if picture:
                 log(f'Request {job["id"][:8]} is in the library ({extra["width"]}x{extra["height"]}, made in {took} s).')
+            elif sound:
+                log(f'Request {job["id"][:8]} is in the library ({info["duration"]:.1f} s, {info["sample_rate"]} Hz, made in {took} s).')
             else:
                 log(f'Request {job["id"][:8]} is in the library ({info["width"]}x{info["height"]}, {info["duration"]:.1f} s, made in {took} s).')
             try:
@@ -1953,7 +2960,7 @@ class Worker:
             if not isinstance(error, (RuntimeError, ValueError, ServerError)):
                 traceback.print_exc()
             self._fail(job['id'], str(error), False)
-            if self.comfy is not None and not self.comfy.alive():
+            if engine is not None and engine.comfy and self.comfy is not None and not self.comfy.alive():
                 try:
                     self.comfy.start(lambda m: self.say(m, 'busy'))
                 except Exception as restart:
@@ -1965,11 +2972,26 @@ class Worker:
         except Exception as failure:
             log(f'Could not tell Atelier: {failure}')
 
-    def upload(self, job: str, path: str, report, picture: bool = False) -> str:
-        """Sends the video or picture in pieces (whole MB, as Atelier stores them); a lost piece is sent again from where
-        the server is."""
+    def make_room(self, engine: Engine) -> None:
+        """Frees the GPU for engine when what is left beside it is small: the voices' servers stop and ComfyUI lets go of
+        its models (they load again from disk when needed). On a large GPU they stay, so the next request starts sooner."""
+        if not self.vram or self.vram - engine.min_mb >= ROOM_MB:
+            return
+        for other in self.engines.values():
+            if other is not engine and isinstance(other, VoiceEngine) and other.alive():
+                log(f'Stopping {other.label} to make room for {engine.label}.')
+                other.stop()
+        if not engine.comfy and self.comfy is not None and self.comfy.alive():
+            try:
+                self.comfy.post('/free', {'unload_models': True, 'free_memory': True}, timeout=60)
+            except Exception as error:
+                log(f'ComfyUI did not free its memory ({error}).')
+
+    def upload(self, job: str, path: str, report, kind: str = 'video') -> str:
+        """Sends the video, picture or sound in pieces (whole MB, as Atelier stores them); a lost piece is sent again from
+        where the server is."""
         size = os.path.getsize(path)
-        if self.max_bytes and size > self.max_bytes and not picture:
+        if self.max_bytes and size > self.max_bytes and kind == 'video':
             raise RuntimeError(f'The video has {size / 1048576:.0f} MB, over this server\'s limit of {self.max_bytes / 1048576:.0f} MB (max_video_mb).')
         answer = self.api.call('upload', {'job': job, 'size': size})
         upload, piece = answer['upload'], int(answer.get('piece') or self.piece)
@@ -1989,8 +3011,8 @@ class Worker:
 
 def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | None = None, civitai_token: str | None = None,
         shutdown: bool = True, engine: str = 'all', max_jobs: int | None = None, preload: bool = True) -> str:
-    """Connects to Atelier and makes its video and picture requests until the runtime should turn off. Returns why it
-    stopped. engine: 'all' (every model), one model's id, or 'fake' (test patterns, with no GPU)."""
+    """Connects to Atelier and makes its video, picture and sound requests until the runtime should turn off. Returns why
+    it stopped. engine: 'all' (every model the GPU holds), one model's id, or 'fake' (test patterns and tones, with no GPU)."""
     if not url or not token:
         raise SystemExit('Give the Atelier address and the worker token (Colab: the ATELIER_URL and ATELIER_TOKEN secrets).')
     state = State()
@@ -1998,15 +3020,18 @@ def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | N
     colab = in_colab()
     base = '/content' if colab else os.path.abspath('.')
     if engine == 'fake':
-        worker = Worker(api, [Fake(), FakeImage()], comfy=None, downloads=None, workdir=os.path.join(base, 'atelier-work'),
+        fakes = [Fake(), FakeImage(), *(FakeSound(key) for key in SOUND_ENGINES), SoundEdit()]
+        worker = Worker(api, fakes, comfy=None, downloads=None, workdir=os.path.join(base, 'atelier-work'),
                         shutdown=shutdown, max_jobs=max_jobs, preload=False)
     else:
-        comfy = Comfy(comfy_dir or os.path.join(base, 'ComfyUI'))
         engines = [make() for key, make in ENGINES.items() if engine in ('all', key)]
         if not engines:
             raise SystemExit(f'Unknown model {engine}: use all, {", ".join(ENGINES)} or fake.')
-        worker = Worker(api, engines, comfy=comfy, downloads=Downloads(comfy.models, hf_token, civitai_token),
-                        workdir=os.path.join(base, 'atelier-work'), shutdown=shutdown, max_jobs=max_jobs, preload=preload)
+        # ComfyUI only when a model runs in it (the voices and the sound editor do without).
+        comfy = Comfy(comfy_dir or os.path.join(base, 'ComfyUI')) if any(e.comfy for e in engines) else None
+        downloads = Downloads(comfy.models if comfy is not None else os.path.join(base, 'models'), hf_token, civitai_token)
+        worker = Worker(api, engines, comfy=comfy, downloads=downloads, workdir=os.path.join(base, 'atelier-work'),
+                        shutdown=shutdown, max_jobs=max_jobs, preload=preload)
     why = 'error'
     message = ''
     try:
@@ -2044,7 +3069,7 @@ def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | N
 
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Atelier\'s GPU worker (videos and pictures).')
+    parser = argparse.ArgumentParser(description='Atelier\'s GPU worker (videos, pictures, voices and music).')
     parser.add_argument('--url', default=os.environ.get('ATELIER_URL', ''))
     parser.add_argument('--token', default=os.environ.get('ATELIER_TOKEN', ''))
     parser.add_argument('--comfy', default=None, help='where ComfyUI is (or goes)')

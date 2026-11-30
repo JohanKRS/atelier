@@ -3,8 +3,8 @@ import { t, language, locale, number } from './i18n.js';
 const assetVersion = new URL(import.meta.url).search;
 const [{ snap16, frameKind, keptArea, validateFrame, frameTooLarge, resizeFrame, panFrame, sizeFrame, centerFrame, ratioFrame, aroundFrame, resizeCrop, resizeLocked, lockedSize, holdCrop, frameView, API_LIMITS, GPU_LIMITS }, { versionNumbers, buildTree, branches, forkDepth, validSize, editSize, aspectOf, upscaleSizes },
   { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, COMMON_RATES },
-  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }] =
-  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu'].map(name => import(`./${name}.js${assetVersion}`)));
+  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }, { createAudio }] =
+  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu', 'audio'].map(name => import(`./${name}.js${assetVersion}`)));
 
 // ---------------------------------------------------------------------------
 // DOM helpers and icons
@@ -79,6 +79,7 @@ const ICONS = {
   feather: '<path d="M19.5 4.5c-6 0-11 4.5-11 11v4"/><path d="M8.5 15.5h5.5c3.2 0 5.5-4.6 5.5-11"/><path d="M4.5 19.5l4-4"/>',
   send: '<path d="M4.5 12 19.5 4.5 15 19.5l-3.2-6.3z"/><path d="m11.8 13.2 7.7-8.7"/>',
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
+  mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
   music: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>',
   eye: '<path d="M2.8 12s3.4-6.5 9.2-6.5 9.2 6.5 9.2 6.5-3.4 6.5-9.2 6.5S2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/>',
   dialogue: '<path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5v-3.5h-.5a2 2 0 0 1-2-2z"/><path d="M8.5 9h7M8.5 12.2h4.5"/>',
@@ -284,7 +285,7 @@ const gpuUi = createGpu({ api, h, icon, toast, confirmAction, trackJob: job => {
   pickImages: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
   pickVideos: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false, kind: 'video' }),
   keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }), formatUsd,
-  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) updateGpuFormatNote(); },
+  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) { updateGpuFormatNote(); audioUi.changed(); } },
   // The account's LoRAs changed (Settings › GPU): the pickers of the composer and the edit panel follow.
   lorasChanged: () => { if (state.unlocked) renderLoraFields(); } });
 
@@ -314,6 +315,18 @@ const stories = createStories({ api, h, icon, toast, confirmAction, imageUrl, op
   },
   // The story open changed, or its writer: the balances at the top follow it. A step of the writer was paid: they come again.
   inView: () => renderBalanceChips(), spent: () => refreshBalance() });
+// The Audio section (audio.js): voices and songs made on the GPU, music albums, covers from the image generator.
+const audioUi = createAudio({ api, h, icon, toast, confirmAction, newId, $, imageUrl, plural, dateTime, askName, gpu: gpuUi, formatUsd,
+  jobs: () => [...state.jobs.values()], trackJob: job => { trackJob(job); schedulePoll(1500); }, forgetJob: id => { state.jobs.delete(id); scheduleRender(); updateActivity(); },
+  startJobs: created => startJobs(created), openJobDetails: (id, job) => openJobDetails(id, job), showSettings: pane => showSettings(pane), showSection: () => { if (state.section !== 'audio') setSection('audio'); },
+  openMenu, menuItem, menuTitle: text => menuTitle(text), menuSeparator: () => menuSeparator(), fill: fillSelect, prefs: () => state.prefs, savePrefs,
+  keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }),
+  // A cover or poster: the image models and qualities of the composer, the one it has chosen, and the price of a picture.
+  imageModels: () => modelEntries(), qualities: model => qualities(model), composerModel: () => ({ model: $('#model').value, quality: $('#quality').value }),
+  needsKey: model => needsKey(model),
+  price: ({ model, quality, size, n }) => { const cost = estimate({ model, quality, size, previews: 0 }); return cost?.perImage ? t('About {cost} for {n}.', { cost: formatUsd(cost.perImage * n), n: plural(n, t('{n} picture'), t('{n} pictures')) }) : ''; },
+  pickImages: (list, max, done, title) => openPicker({ textarea: '#prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
+  uploadBlob: blob => uploadBlob(blob), maxBytes: () => state.maxVideoBytes });
 /**
  * The size a new picture of a story is made at (Writer::sizeFor): the usual one for its aspect ratio, or 1.5 or 2 times
  * it as Ampliar computes them. Models with fixed sizes always make the usual one.
@@ -393,6 +406,7 @@ async function enter() {
   const match = location.hash.match(/^#v\/([a-f0-9]{32})$/);
   if (match) openViewer(match[1], { history: 'none' });
   else if (writingHash(location.hash)) openStoriesAt(location.hash);
+  else if (location.hash === AUDIO_HASH) setSection('audio', { remember: false });
 }
 
 /**
@@ -412,7 +426,7 @@ async function checkExposure() {
 
 function lockUI() {
   state.generation++; state.unlocked = false;
-  stories.reset(); setSection('images', { remember: false });
+  stories.reset(); audioUi.reset(); setSection('images', { remember: false });
   for (const name of Object.keys(timers)) { clearTimeout(timers[name]); clearInterval(timers[name]); }
   $$('dialog[open]').forEach(d => { viewer.closeReason = 'lock'; d.close(); });
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
@@ -457,15 +471,23 @@ const STORIES_HASH = /^#historias(?:\/([a-f0-9]{32})(\/ler)?)?$/;
 const VN_HASH = /^#vn(?:\/([a-f0-9]{32}))?$/;
 const WRITING = { stories: { hash: STORIES_HASH, base: '#historias', kind: 'story' }, vn: { hash: VN_HASH, base: '#vn', kind: 'vn' } };
 const writingHash = hash => STORIES_HASH.test(hash) || VN_HASH.test(hash);
+const AUDIO_HASH = '#audio';
 function setSection(section, { remember = true } = {}) {
   const from = state.section;
   state.section = section;
   for (const b of $$('.section-switch button')) b.setAttribute('aria-pressed', String(b.dataset.section === section));
   $('.workspace').hidden = section !== 'images';
   document.body.dataset.section = section;
+  $('#section-select').value = section;
   const w = WRITING[section];
   if (w) stories.show(w.kind); else stories.hide();
-  if (remember && !location.hash.startsWith('#v/')) {
+  if (section === 'audio') audioUi.show(); else audioUi.hide();
+  // The Audio section has an address of its own (#audio), so a reload and the back button keep it.
+  if (remember && section === 'audio' && location.hash !== AUDIO_HASH && !location.hash.startsWith('#v/')) {
+    if (writingHash(location.hash)) history.replaceState(null, '', location.pathname + location.search + AUDIO_HASH);
+    else history.pushState({ atelier: 'audio', depth: 1 }, '', location.pathname + location.search + AUDIO_HASH);
+  } else if (remember && from === 'audio' && location.hash === AUDIO_HASH) history.replaceState(null, '', location.pathname + location.search);
+  if (remember && section !== 'audio' && !location.hash.startsWith('#v/')) {
     const base = location.pathname + location.search, inWriting = writingHash(location.hash);
     if (w && !w.hash.test(location.hash)) {
       // A story or project left open opens again, over the list. From the other writing section the entries pile on
@@ -480,13 +502,17 @@ function setSection(section, { remember = true } = {}) {
   if (section === 'images' && state.unlocked) scheduleRender();
   renderBalanceChips();
 }
-$$('.section-switch button').forEach(b => b.addEventListener('click', () => {
+function chooseSection(section) {
   // Back to the images from the stories: the entries the stories made are walked back, so the back button doesn't
   // lead into them again.
   const depth = history.state?.atelier ? Number(history.state.depth) || 0 : 0;
-  if (b.dataset.section === 'images' && WRITING[state.section] && depth > 0 && writingHash(location.hash)) { history.go(-depth); return; }
-  if (b.dataset.section !== state.section) setSection(b.dataset.section);
-}));
+  if (section === 'images' && WRITING[state.section] && depth > 0 && writingHash(location.hash)) { history.go(-depth); return; }
+  if (section === 'images' && state.section === 'audio' && history.state?.atelier === 'audio') { history.back(); return; }
+  if (section !== state.section) setSection(section);
+}
+$$('.section-switch button').forEach(b => b.addEventListener('click', () => chooseSection(b.dataset.section)));
+// On a phone the sections are a drop-down list.
+$('#section-select').addEventListener('change', e => chooseSection(e.target.value));
 /**
  * Opened at an address in the stories (a reload, a link): the entries a person would have walked through are put under
  * it, so going back leads to the list of stories and then to the images. A reload finds them already there.
@@ -1380,6 +1406,9 @@ const BILLING_URL = 'https://platform.openai.com/settings/organization/billing/o
 const NO_GEMINI_CREDIT = t('No credit at Gemini. Check the key\'s billing and limits in Google AI Studio to generate with Nano Banana again.');
 const GEMINI_BILLING_URL = 'https://aistudio.google.com/usage';
 async function onJobEnded(job) {
+  // A sound, or a cover of a track or album: the Audio section takes it.
+  if (job.kind === 'audio') { audioUi.jobEnded(job); updateActivity(); return; }
+  if (job.cover_for) audioUi.jobEnded(job);
   const related = viewer.lineage && job.parent_id && viewer.lineage.nodes.some(n => n.id === job.parent_id);
   if (job.status === 'completed' || job.image_ids?.length) {
     job.image_ids.forEach(id => fresh.add(id));
@@ -1486,6 +1515,11 @@ function reuseVideo(job) {
 function useJobPrompt(job) {
   closeViewer();
   if (job.kind === 'video') { reuseVideo(job); return; }
+  // A sound's lyrics or text go back into the Audio section's window, with its model and options.
+  if (job.kind === 'audio') { if (state.section !== 'audio') setSection('audio'); const o = job.options || {};
+    audioUi.openComposer(o.mode === 'music' ? { mode: 'music', engine: o.engine, song: o.song, seconds: o.seconds, quality: o.quality, language: o.language }
+      : { mode: 'voice', engine: o.engine, text: o.text, voice: o.voice === 'clone' ? null : o.voice, preset: o.preset, design: o.design, direction: o.direction, emotion: o.emotion, delivery: o.delivery, speed: o.speed, language: o.language });
+    return; }
   if (state.section !== 'images') setSection('images');
   applyOptions(job.options); persistComposer();
   $('#prompt').value = job.prompt; autoGrow($('#prompt')); updateGenerateLabel();
@@ -1552,7 +1586,7 @@ const dayLabels = new Map();
 
 function scheduleRender() {
   if (timers.render) return;
-  timers.render = requestAnimationFrame(() => { timers.render = null; renderFeed(); updateActivity(); if ($('#viewer').open) renderVersions(); renderJobDetails(); watchFailures(); });
+  timers.render = requestAnimationFrame(() => { timers.render = null; renderFeed(); updateActivity(); if ($('#viewer').open) renderVersions(); renderJobDetails(); watchFailures(); if (state.section === 'audio') audioUi.changed(); });
 }
 
 const dayKey = d => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -1634,7 +1668,8 @@ function feedEntries() {
     for (const upload of [...state.uploads.values()].sort((a, b) => b.created - a.created)) { const tile = uploadTile(upload); if (tile) entries.push({ el: tile, group: pending }); }
   }
   // A request shows where its images go: in the library, or in the album that keeps them out of it (a story's).
-  const here = plain ? job => !job.apart : g.album && !g.trash && !g.favorites && !g.search ? job => job.album === g.album.id : null;
+  // A sound is made in the Audio section and shows there.
+  const here = plain ? job => !job.apart && job.kind !== 'audio' : g.album && !g.trash && !g.favorites && !g.search ? job => job.album === g.album.id && job.kind !== 'audio' : null;
   if (here && ['all', 'generated'].includes(g.origin)) {
     for (const job of [...state.jobs.values()].sort((a, b) => b.created - a.created)) if (here(job)) for (const tile of jobTiles(job)) entries.push({ el: tile, group: pending });
   }
@@ -1980,7 +2015,7 @@ function selectingIn(el) { const s = getSelection(); return !!s && !s.isCollapse
 // Request details: prompt, options and progress of a request, open while it runs (with or without previews)
 // ---------------------------------------------------------------------------
 const jobDialog = $('#job-dialog');
-const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video') };
+const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video'), audio: t('Sound') };
 const JOB_ENDED = { completed: t('Ready', { ctx: 'image' }), failed: t('Failed'), uncertain: t('Interrupted'), cancelled: t('Cancelled') };
 /** `copy` opens the details of a request that may have left the screen already. */
 function openJobDetails(id, copy = null) {
@@ -2016,7 +2051,7 @@ function renderJobDetails() {
   if (!jobView.job) return;
   const job = state.jobs.get(jobView.job.id) || jobView.job; jobView.job = job;
   const latest = () => state.jobs.get(job.id) || jobView.job;
-  const op = job.kind === 'video' ? 'video' : JOB_TITLE[job.operation] ? job.operation : 'generate';
+  const op = job.kind === 'video' || job.kind === 'audio' ? job.kind : JOB_TITLE[job.operation] ? job.operation : 'generate';
   const o = job.options || {};
   const active = ACTIVE.has(job.status) && !job.launchError;
   const problem = !!job.launchError || ['failed', 'uncertain'].includes(job.status);
@@ -2072,6 +2107,8 @@ function renderJobDetails() {
   const extra = Math.max(0, (job.reference_count || 0) - (job.parent_id ? 1 : 0));
   if (op === 'video') {
     rebuild($('#job-details'), [o, job.made, job.created], () => videoRows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  } else if (op === 'audio') {
+    rebuild($('#job-details'), [o, job.made, job.created], () => audioUi.rows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   } else {
   const rows = [[t('Model'), model?.label || o.model || ''], [t('Quality'), [...QUALITY, ...QUALITY_EXTENDED].find(([v]) => v === o.quality)?.[1] || o.quality || '']];
   if (model?.complexity && o.complexity) rows.push([t('Complexity'), COMPLEXITY.find(([v]) => v === o.complexity)?.[1] || o.complexity]);
@@ -2089,7 +2126,8 @@ function renderJobDetails() {
   }
 
   const actions = [];
-  if (done) actions.push(['view', 'btn primary small', op === 'video' ? 'video' : 'image', op === 'video' ? t('View video') : t('View image'), () => { jobDialog.close(); openViewer(job.image_ids[0], { history: viewerDialog.open ? 'replace' : 'push' }); }]);
+  if (done && op === 'audio') actions.push(['view', 'btn primary small', 'music', t('Open the sound'), () => { jobDialog.close(); if (state.section !== 'audio') setSection('audio'); audioUi.openTrack(job.image_ids[0]); }]);
+  else if (done) actions.push(['view', 'btn primary small', op === 'video' ? 'video' : 'image', op === 'video' ? t('View video') : t('View image'), () => { jobDialog.close(); openViewer(job.image_ids[0], { history: viewerDialog.open ? 'replace' : 'push' }); }]);
   if (!fixed && op === 'edit' && job.parent_id) actions.push(['edit', 'btn secondary small', 'pencil', t('Use in the edit'), () => useInEdit(latest())]);
   else if (!fixed) actions.push(['reuse', 'btn secondary small', 'compose', t('Use prompt'), () => { const current = latest(); jobDialog.close(); useJobPrompt(current); }]);
   if (job.launchError) actions.push(['launch', 'btn secondary small', 'redo', t('Try to start'), () => launch(job.id)]);
@@ -2600,8 +2638,8 @@ $('#view-button').onclick = () => {
 // Albums
 // ---------------------------------------------------------------------------
 /** The albums the stories made, by kind, in the order the menus list them, and the icon of each kind. */
-const ALBUM_KINDS = [['story', t('Stories')], ['comic', t('Comics and manga')], ['vn', t('Visual novels')]];
-const ALBUM_ICON = { story: 'book', comic: 'comic', vn: 'dialogue' };
+const ALBUM_KINDS = [['story', t('Stories')], ['comic', t('Comics and manga')], ['vn', t('Visual novels')], ['covers', t('Audio')]];
+const ALBUM_ICON = { story: 'book', comic: 'comic', vn: 'dialogue', covers: 'music' };
 /** Whether an album's items show in the library too, or only in the album. */
 async function setAlbumLibrary(album, library) {
   try {
@@ -2727,6 +2765,9 @@ document.addEventListener('keydown', e => {
 
 // Import from the device: the image joins the gallery as the start of a new lineage.
 async function importFiles(files, { pasted = false } = {}) {
+  // Sounds go to the Audio section, which opens to show them arrive.
+  const sounds = files.filter(f => f.type.startsWith('audio/') || /\.(mp3|wav|flac|ogg|oga|opus|m4a|aac)$/i.test(f.name || ''));
+  if (sounds.length) { setSection('audio'); audioUi.importFiles(sounds); files = files.filter(f => !sounds.includes(f)); if (!files.length) return; }
   const videos = files.filter(isVideoFile);
   const images = files.filter(f => !isVideoFile(f) && ['image/png', 'image/jpeg', 'image/webp'].includes(f.type));
   if (!images.length && !videos.length) { toast(t('Use PNG, JPEG or WebP images, or MP4, MOV or WebM videos.')); return; }
@@ -2870,7 +2911,8 @@ window.addEventListener('popstate', () => {
   // Back and forward through the stories: a story, the list, or out to the images.
   const vnPlace = location.hash.match(VN_HASH), place = vnPlace || location.hash.match(STORIES_HASH);
   if (place) { const section = vnPlace ? 'vn' : 'stories'; if (state.section !== section) setSection(section, { remember: false }); stories.route(place[1] || null, Boolean(place[2])); }
-  else if (WRITING[state.section]) setSection('images', { remember: false });
+  else if (location.hash === AUDIO_HASH) { if (state.section !== 'audio') setSection('audio', { remember: false }); }
+  else if (WRITING[state.section] || state.section === 'audio') setSection('images', { remember: false });
 });
 $('#viewer-close').onclick = closeViewer;
 
@@ -4628,6 +4670,23 @@ async function sendPiece(upload, offset, body) {
   }
 }
 
+/**
+ * A file sent to the server in pieces as a video is (video-start, video-chunk), for the Audio section: a sound from the
+ * computer, the microphone or the editor. Returns the upload's id, which audio-finish turns into a track.
+ */
+async function uploadBlob(blob) {
+  const started = await api('video-start', { size: blob.size });
+  const upload = { id: started.id, piece: started.piece, controller: new AbortController(), cancelled: false };
+  let sent = 0, stalls = 0;
+  while (sent < blob.size) {
+    const received = await sendPiece(upload, sent, blob.slice(sent, Math.min(blob.size, sent + upload.piece)));
+    stalls = received > sent ? 0 : stalls + 1;
+    if (stalls > 3) throw new Error(t('The server is not storing the file.'));
+    sent = received;
+  }
+  return upload.id;
+}
+
 async function cancelUpload(upload) {
   if (!['uploading', 'finishing', 'failed'].includes(upload.status)) return;
   if (upload.status !== 'failed' && !await confirmAction({ title: t('Cancel the upload?'), message: t('The video does not stay in the gallery. The frames already saved stay there.'), confirm: t('Cancel upload'), danger: true })) return;
@@ -5130,7 +5189,9 @@ function historyItem(item) {
   const duration = active ? t('{time} ago', { time: clock(now() - job.created) }) : job.status === 'completed' ? `levou ${clock(job.updated - job.created)}` : '';
   const thumb = h('div', { class: 'request-thumb', title: t('Request details'), onclick: () => openJobDetails(job.id, job) }, job.image_ids.length ? thumbOf(job.image_ids[0], 'request') : icon(job.status === 'failed' || job.status === 'uncertain' ? 'alert' : 'image'));
   const actions = [];
-  if (job.image_ids.length) actions.push(h('button', { type: 'button', class: 'btn secondary small', onclick: () => { historyDialog.close(); if (state.section !== 'images') setSection('images'); openViewer(job.image_ids[0]); } }, t('Open')));
+  if (job.image_ids.length) actions.push(h('button', { type: 'button', class: 'btn secondary small', onclick: () => { historyDialog.close();
+    if (job.kind === 'audio') { if (state.section !== 'audio') setSection('audio'); audioUi.openTrack(job.image_ids[0]); return; }
+    if (state.section !== 'images') setSection('images'); openViewer(job.image_ids[0]); } }, t('Open')));
   if (!active) actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: async () => { try { await retryJob(job); historyDialog.close(); toast(t('Request repeated.')); } catch (e) { toast(e.message, { tone: 'error' }); } } }, icon('redo'), t('Repeat')));
   actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: () => { historyDialog.close(); useJobPrompt(job); } }, t('Use prompt')));
   actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: () => copyText(job.prompt) }, icon('copy'), t('Copy')));
