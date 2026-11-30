@@ -1,5 +1,5 @@
-"""Videos and pictures on a GPU worker (Gpu, gpu.php, colab/atelier_worker.py), end to end against an isolated test instance, never
-production. The worker runs here with its test pattern engines (ffmpeg, Pillow) instead of ComfyUI, so no GPU is needed.
+"""Videos, pictures, voices, songs and 3D models on a GPU worker (Gpu, gpu.php, colab/atelier_worker.py), end to end against an isolated test instance, never
+production. The worker runs here with its test pattern, tone and shape engines (ffmpeg, Pillow) instead of ComfyUI, so no GPU is needed.
 
     python3 tests/gpu_checks.py http://127.0.0.1:8099 <data dir> <setup token>
 
@@ -356,6 +356,215 @@ for made in (painted, expanding, skipped, compact):
         request('purge', {'id': made_id})
 request('trash', {'id': parent})
 request('purge', {'id': parent})
+
+# Voices and songs (the Audio tab) on the worker: its test tones stand in for the models; the sound editor is the real one
+# (ffmpeg). A track from the device to clone, a voice made from it, a song, an edit as a new version, and the GPU's size.
+def wav(seconds, frequency=440):
+    out = os.path.join(tempfile.mkdtemp(prefix='atelier-sound-'), 'voice.wav')
+    w.ffmpeg(['-f', 'lavfi', '-i', f'sine=frequency={frequency}:sample_rate=44100:duration={seconds}', '-ac', '1', '-c:a', 'pcm_s16le', out])
+    with open(out, 'rb') as f:
+        return f.read()
+
+
+def upload_track(data, **fields):
+    code, started = request('video-start', {'size': len(data)})
+    check(code == 201, 'a sound upload starts')
+    req = urllib.request.Request(f'{base}/index.php?action=video-chunk&id={started["id"]}&offset=0', data=data,
+                                 headers={'X-CSRF-Token': owner.csrf, 'Content-Type': 'application/octet-stream'})
+    owner.client.open(req).read()
+    code, made = request('audio-finish', {'id': started['id'], **fields})
+    check(code == 201 and made['track']['id'], 'the sound becomes a track')
+    return made['track']
+
+
+def track(id):
+    return request('audio-detail&id=' + id)[1]['track']
+
+
+def cover(id):
+    return request(f'image&id={id}')[1]
+
+
+voice_bytes = wav(6)
+voice = upload_track(voice_bytes, name='Minha voz', duration=6.0, sample_rate=44100, channels=1, mode='voice', transcript='Uma frase que eu disse.')
+spoken = new_id()
+code, created = request('audio-create', {'id': spoken, 'mode': 'voice', 'engine': 'qwen3-tts', 'voice': 'clone', 'voice_id': voice['id'], 'consent': True,
+                                         'text': 'Bom dia. Hoje vamos falar de barcos de papel.', 'language': 'pt', 'format': 'mp3', 'seed': 4242})
+check(code == 201 and created['job']['kind'] == 'audio' and created['job']['runner'] == 'gpu' and created['job']['status'] == 'queued', 'a cloned voice waits for the GPU')
+code, small = gpu('claim', {'engines': ['higgs-v3', 'fish-drama3'], 'wait': 0, 'vram': 15360}, token=token)
+check(code == 200 and small['job'] is None, 'a worker without those models takes nothing')
+fake_voice = w.FakeSound('qwen3-tts', steps=2, pause=0.1)
+run = Run(token, engine=fake_voice, max_jobs=1)
+check(run.wait() == 'done', 'the worker makes the voice')
+made = job(owner, spoken)
+check(made['status'] == 'completed' and len(made['image_ids']) == 1, 'the request is completed with its track')
+check(fake_voice.digests == [hashlib.sha256(voice_bytes).hexdigest()], 'the worker downloads the voice to clone byte for byte')
+prepared = fake_voice.options['prepared']
+check(fake_voice.options['engine'] == 'qwen3-tts' and prepared['text'] == 'Bom dia. Hoje vamos falar de barcos de papel.' and prepared['language_name'] == 'Portuguese'
+      and prepared['instruct'] == '', 'it gets the text in the form of its model (a clone takes no instruction)')
+said = track(made['image_ids'][0])
+check(said['mime'] == 'audio/mpeg' and said['mode'] == 'voice' and said.get('voice_of') == voice['id'] and said.get('seed') == 4242,
+      'the voice is an MP3 in the Audio tab, with the voice it cloned and its seed')
+check(0.5 < said['duration'] < 4.5 and said.get('sample_rate') == 48000, 'its length and sample rate come from the file')
+wave = cover(said['id'])
+check(isinstance(wave, bytes) and wave[:3] == b'\xff\xd8\xff', 'it gets a picture of its wave as the cover')
+
+song = new_id()
+lyrics = '[Verse]\nUm barco de papel\nNa chuva da manhã\n\n[Chorus]\nVai, vai, barquinho'
+code, created = request('audio-create', {'id': song, 'mode': 'music', 'engine': 'ace-step-15', 'format': 'flac', 'seconds': 30, 'language': 'pt',
+                                         'song': {'title': 'Barquinho', 'style': 'bossa nova, violão, voz suave', 'lyrics': lyrics, 'bpm': 96}})
+check(code == 201 and created['job']['status'] == 'queued', 'a song waits for the GPU')
+fake_song = w.FakeSound('ace-step-15', steps=2, pause=0.1)
+run = Run(token, engine=fake_song, max_jobs=1)
+run.wait()
+made = job(owner, song)
+check(made['status'] == 'completed', 'the worker makes the song')
+prepared = fake_song.options['prepared']
+check(prepared['lyrics'].startswith('[Verse]\nUm barco') and 'bossa nova' in prepared['tags'] and prepared['bpm'] == 96 and prepared['language'] == 'pt'
+      and fake_song.digests == [], 'it gets the lyrics and the style in ACE-Step\'s form')
+sung = track(made['image_ids'][0])
+check(sung['mime'] == 'audio/flac' and sung['title'] == 'Barquinho' and sung['mode'] == 'music', 'the song is a FLAC with its title')
+
+# The sound editor on the worker (MCP edit_audio): the cut, fades and volume become a version of the track with its cover.
+code, issued = request('mcp-token', {})
+mcp_token = issued['token']
+
+
+def tool(name, arguments):
+    body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}
+    req = urllib.request.Request(issued['url'], data=json.dumps(body).encode(),
+                                 headers={'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': 'Bearer ' + mcp_token})
+    answer = json.loads(urllib.request.urlopen(req).read())
+    return json.loads(answer['result']['content'][0]['text']) if not answer['result'].get('isError') else answer['result']
+
+
+edited = tool('edit_audio', {'track_id': sung['id'], 'cut': 'keep', 'start': 0.5, 'end': 2.5, 'fade_out': 0.5, 'normalize': True})
+edit_id = edited['request']['request_id']
+check(edited['request']['status'] == 'queued' and edited['request']['kind'] == 'audio', 'an edit through MCP waits for the worker')
+run = Run(token, engine=w.SoundEdit(), max_jobs=1)
+run.wait()
+made = job(owner, edit_id)
+check(made['status'] == 'completed', 'the worker cuts the song with ffmpeg')
+cut = track(made['image_ids'][0])
+check(sung['id'] in (cut.get('parent_ids') or []) and cut['operation'] == 'edit' and abs(cut['duration'] - 2.0) < 0.05 and cut['mime'] == 'audio/flac',
+      'the edit is a version of the song, two seconds long, in its format')
+check(cut['title'] == 'Barquinho' and cover(cut['id']) == cover(sung['id']), 'with the song\'s title and cover')
+
+failing = new_id()
+request('audio-create', {'id': failing, 'mode': 'voice', 'engine': 'qwen3-tts', 'voice': 'preset', 'text': 'please fail now'})
+run = Run(token, engine=w.FakeSound('qwen3-tts', steps=1, pause=0.05), max_jobs=1)
+run.wait()
+check(job(owner, failing)['status'] == 'failed' and 'The test asked this request to fail' in job(owner, failing)['error'], 'a voice the GPU cannot make fails with its reason')
+wrong = new_id()
+request('audio-create', {'id': wrong, 'mode': 'voice', 'engine': 'qwen3-tts', 'voice': 'preset', 'text': 'A video model does not speak.'})
+code, claimed = gpu('claim', {'engines': ['qwen3-tts'], 'wait': 0}, token=token)
+check(claimed['job']['kind'] == 'audio' and claimed['job']['options']['prepared']['text'] == 'A video model does not speak.', 'the worker gets the request in its model\'s form')
+gpu('fail', {'job': wrong, 'error': 'checked'}, token=token)
+
+# A voice whose model needs more GPU memory than the worker has waits for a larger GPU; a T4 runs the voices that fit it.
+big = new_id()
+request('audio-create', {'id': big, 'mode': 'voice', 'engine': 'higgs-v3', 'voice': 'preset', 'text': 'Only on a larger GPU.'})
+check(gpu('claim', {'engines': ['higgs-v3'], 'wait': 0, 'vram': 15360}, token=token)[1]['job'] is None, 'a T4 does not take a voice that needs an L4')
+code, claimed = gpu('claim', {'engines': ['higgs-v3'], 'wait': 0, 'vram': 23034}, token=token)
+check(claimed['job']['id'] == big, 'an L4 takes it')
+gpu('fail', {'job': big, 'error': 'checked'}, token=token)
+check(w.gpu_problem('Tesla T4', 15360, [w.Qwen3Tts(), w.H3()]) == '', 'a T4 will do for the voices')
+problem = w.gpu_problem('Tesla T4', 15360, [w.Higgs3(), w.MiniMaxMusic3()])
+check('needs an L4' in problem and 'Tesla T4' in problem, 'a T4 is too small when every model needs an L4, and says which GPU')
+check('A100' in w.gpu_problem('Tesla T4', 15360, [w.H3(), w.H3Image()]), 'the video and picture models still ask for an A100 or a G4')
+check(w.gpu_problem('', 0, [w.SoundEdit(), w.FakeSound('qwen3-tts')]) == '', 'the editor and the test tones need no GPU')
+real_gpu_info = w.gpu_info
+w.gpu_info = lambda: ('Tesla T4', 15360, (12, 4))
+small_voice, big_voice = w.FakeSound('qwen3-tts'), w.FakeSound('higgs-v3')
+small_voice.min_mb, big_voice.min_mb = 14000, 20000
+try:
+    state = w.State()
+    api = w.Atelier(base, token, state)
+    worker = w.Worker(api, [small_voice, big_voice, w.SoundEdit()], comfy=None, downloads=None, workdir=tempfile.mkdtemp(prefix='atelier-gpu-'),
+                      shutdown=False, max_jobs=None, preload=False)
+    api.idle_minutes = lambda: 0.01
+    worker.run()
+finally:
+    w.gpu_info = real_gpu_info
+check(sorted(worker.engines) == ['edit', 'qwen3-tts'] and worker.vram == 15360, 'a worker on a T4 leaves out the models it cannot hold')
+api.call('bye', {'reason': 'checked'}, attempts=1)
+for made_id in (said['id'], sung['id'], cut['id'], voice['id']):
+    request('trash', {'id': made_id})
+    request('purge', {'id': made_id})
+for ended in request('jobs&scope=history')[1]['jobs']:
+    if ended.get('kind') == 'audio':
+        request('dismiss', {'id': ended['id']})
+check(request('audio-list')[1]['tracks'] == [], 'the tracks made here leave the Audio tab')
+
+# 3D models on the worker: its test shapes (a GLB cube, an SPZ ball of gaussians) stand in for Pixal3D and Idol. The
+# picture and the extra views arrive byte for byte, the model joins the library with its cover, and the viewer's actions.
+def raw(action, **params):
+    query = '&'.join(f'{k}={v}' for k, v in params.items())
+    response = owner.client.open(f'{base}/index.php?action={action}&{query}')
+    return response.status, response.headers, response.read()
+
+
+figure = Image.new('RGB', (320, 400), (235, 235, 235))
+ImageDraw.Draw(figure).ellipse((80, 80, 240, 360), fill=(180, 60, 40))
+side = Image.new('RGB', (320, 400), (230, 230, 230))
+ImageDraw.Draw(side).rectangle((120, 80, 200, 360), fill=(180, 60, 40))
+front_id = request('import', {'data': picture_url(figure)})[1]['image']['id']
+left_id = request('import', {'data': picture_url(side)})[1]['image']['id']
+mesh_job = new_id()
+code, created = request('model3d-create', {'id': mesh_job, 'image_id': front_id, 'engine': 'pixal3d', 'quality': 'high', 'views': {'left': left_id}, 'seed': 21})
+check(code == 201 and created['job']['kind'] == '3d' and created['job']['runner'] == 'gpu' and created['job']['roles'] == ['front', 'left'], 'a 3D model waits for the GPU with its views')
+check(request('model3d-create', {'id': new_id(), 'image_id': front_id, 'engine': 'idol', 'views': {'back': left_id}})[0] == 422, 'extra views are only for Pixal3D')
+check(gpu('claim', {'engines': ['pixal3d'], 'wait': 0, 'vram': 15360}, token=token)[1]['job'] is None, 'a T4 leaves a mesh for an A100')
+fake_mesh = w.Fake3d('pixal3d', steps=2, pause=0.1)
+run = Run(token, engine=fake_mesh, max_jobs=1)
+check(run.wait() == 'done', 'the worker makes the 3D model')
+made = job(owner, mesh_job)
+check(made['status'] == 'completed' and len(made['image_ids']) == 1, 'the request is completed with its model')
+check(fake_mesh.roles == ['front', 'left'] and len(fake_mesh.digests) == 2, 'the worker gets the picture and the view, in their roles')
+model_id = made['image_ids'][0]
+detail = request(f'model3d-detail&id={model_id}')[1]
+model = detail['model']
+check(model['kind'] == '3d' and model['format'] == 'glb' and model['faces'] == 12 and model['vertices'] == 24 and model['engine'] == 'pixal3d', 'it is a GLB in the library, with its faces and vertices')
+check(model['source_image'] == front_id and model['views'] == [{'role': 'left', 'id': left_id}] and model['poster'] == 'source' and model['seed'] == 21, 'with the pictures it was made from, its seed and a cover to draw')
+status, headers, body = raw('model3d', id=model_id)
+check(status == 200 and body[:4] == b'glTF' and headers['Content-Type'] == 'model/gltf-binary' and int(headers['Content-Length']) == model['size'], 'the viewer reads the GLB')
+status, headers, body = raw('model3d', id=model_id, download=1)
+check(f'atelier-{model_id}.glb' in headers.get('Content-Disposition', ''), 'and it downloads as a .glb file')
+check(cover(model_id)[:3] == b'\xff\xd8\xff', 'its cover is a JPEG')
+rows = request('library&origin=3d')[1]['items']
+check([r[0] for r in rows] == [model_id] and rows[0][4] & 64, 'the 3D filter of the library shows it')
+check(request('model3d-tilt', {'id': model_id, 'tilt': 270})[1]['model']['tilt'] == 270 and request('model3d-tilt', {'id': model_id, 'tilt': 30})[0] == 422, 'the viewer stands it up a quarter turn')
+shot = Image.new('RGBA', (640, 480), (0, 0, 0, 0))
+ImageDraw.Draw(shot).ellipse((200, 100, 440, 380), fill=(180, 60, 40, 255))
+code, saved = request('import', {'data': picture_url(shot), 'model': model_id})
+check(code == 201 and saved['image']['source']['model_id'] == model_id and saved['image']['operation'] == 'view', 'a saved view is a picture that links to the model')
+check([v['id'] for v in request(f'model3d-detail&id={model_id}')[1]['views']] == [saved['image']['id']], 'and the model lists it')
+code, covered = request('model3d-cover', {'id': model_id, 'data': picture_url(shot.convert('RGB'), 'JPEG')})
+check(code == 200 and covered['model']['poster'] == 'view' and covered['model']['width'] == 640, 'a view becomes the cover')
+check(request('model3d-create', {'id': new_id(), 'image_id': model_id})[0] == 422, 'a 3D model is not a picture to start from')
+
+splat_job = new_id()
+request('model3d-create', {'id': splat_job, 'image_id': saved['image']['id'], 'engine': 'idol', 'quality': 'high'})
+fake_splat = w.Fake3d('idol', steps=1, pause=0.05)
+run = Run(token, engine=fake_splat, max_jobs=1)
+run.wait()
+splat = request(f'model3d-detail&id={job(owner, splat_job)["image_ids"][0]}')[1]['model']
+check(splat['format'] == 'spz' and splat['gaussians'] == 4096 and splat['poster'] == 'render', 'a splat comes back as an SPZ with its gaussians and a render as its cover')
+check(raw('model3d', id=splat['id'])[2][:2] == b'\x1f\x8b', 'the viewer reads the SPZ')
+failing = new_id()
+request('model3d-create', {'id': failing, 'image_id': front_id, 'engine': 'triposplat', 'seed': 666})
+run = Run(token, engine=w.Fake3d('triposplat', steps=1, pause=0.05), max_jobs=1)
+run.wait()
+check(job(owner, failing)['status'] == 'failed' and 'could not make the 3D model' in job(owner, failing)['error'], 'a 3D model the GPU cannot make fails with its reason')
+check(w.gpu_problem('Tesla T4', 15360, [w.Idol(), w.Pixal3D()]) == '' and 'A100' in w.gpu_problem('Tesla T4', 15360, [w.Pixal3D(), w.Trellis2()]), 'a T4 will do for the splats, not for the meshes')
+check(w.glb_counts('/nonexistent') == {} and w.spz_count('/nonexistent') == {}, 'counting a missing file gives nothing')
+for made_id in (model_id, splat['id'], saved['image']['id'], front_id, left_id):
+    request('trash', {'id': made_id})
+    request('purge', {'id': made_id})
+for ended in request('jobs&scope=history')[1]['jobs']:
+    if ended.get('kind') == '3d':
+        request('dismiss', {'id': ended['id']})
+check(request('library&origin=3d')[1]['items'] == [], 'the 3D models made here leave the library')
 
 # Turning off: from the page, when idle, and when the token is revoked.
 run = Run(token)

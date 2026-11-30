@@ -15,26 +15,29 @@ try {
     if ($secure) header('Strict-Transport-Security: max-age=31536000');
     $vault=new Vault(Studio\privateDirectory($config)); $users=new Users($vault); $auth=new Auth($vault,$users,$config,$secure); $jobs=new Jobs($vault,$config); $stories=new Stories($vault); $writer=new Writer($vault,$stories,$jobs,$config);
     $method=$_SERVER['REQUEST_METHOD'];
-    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras'];
+    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras','audio-list','audio-detail','audio','model3d','model3d-detail','model3d-models'];
     if ($method!== (in_array($action,$reads,true)?'GET':'POST')) throw new HttpError(405,t('Method not allowed.'));
     // A piece of a video upload is raw bytes, not JSON.
     if ($method==='POST') { $auth->checkCsrf(); $input=$action==='video-chunk' ? [] : Studio\input(); }
     if ($action==='state') {
         $unlocked=$auth->isUnlocked();
         // The models the account's keys listed last time (Catalog): the page asks for fresh lists when these are old.
-        if ($unlocked) Catalog::use($vault->modelLists($auth->key(false)));
+        if ($unlocked) { Catalog::use($vault->modelLists($auth->key(false))); $auth->prepare($auth->key(false)); }
         Studio\json(['initialized'=>$vault->initialized(),'unlocked'=>$unlocked,'csrf'=>$auth->csrf(),'setup_ready'=>strlen($config['setup_token'])>=24,'session_minutes'=>$config['session_minutes'],
             'max_parallel'=>$config['max_parallel'],'api_timeout'=>$config['api_timeout'],'stale_after'=>Jobs::STALE_AFTER,
             'has_key'=>$unlocked && $vault->apiKey($auth->key(false))!=='','models'=>Images::models(),'sizes'=>OpenAI::SIZES,
-            'user'=>$unlocked ? Users::summary($auth->user()) : null,'mcp_url'=>$unlocked ? Studio\baseUrl($secure).'mcp.php' : null,
+            'user'=>$unlocked ? $users->summary($auth->user()) : null,'mcp_url'=>$unlocked ? Studio\baseUrl($secure).'mcp.php' : null,
             'max_video_bytes'=>$config['max_video_mb']*1048576,'has_claude_key'=>$unlocked && $vault->claudeKey($auth->key(false))!=='','has_gemini_key'=>$unlocked && $vault->geminiKey($auth->key(false))!=='','writers'=>Writer::catalog(),'models_fetched'=>Catalog::fetched(),'models_fresh'=>Catalog::FRESH,
             'reader'=>$unlocked ? $vault->readerPrefs($auth->key(false)) : null,'story_prefs'=>$unlocked ? (object)$vault->storyPrefs($auth->key(false)) : null]);
     }
     if ($action==='setup') { $auth->setup((string)($input['name']??''),(string)($input['password']??''),(string)($input['token']??'')); Studio\json(['ok'=>true,'csrf'=>$auth->csrf()]); }
     if ($action==='login') { $auth->login((string)($input['name']??''),(string)($input['password']??''),(string)($input['website']??'')); Studio\json(['ok'=>true,'csrf'=>$auth->csrf()]); }
     // Background reads (thumbnails, previews, polling) don't extend the idle timeout.
-    $key=$auth->key(!in_array($action,['image','jobs','preview','captions','story-poll','story-warm','comic-sketch','gpu'],true));
+    $background=in_array($action,['image','jobs','preview','captions','story-poll','story-warm','comic-sketch','gpu'],true);
+    $key=$auth->key(!$background);
     Catalog::use($vault->modelLists($key));
+    // What password recovery by an administrator needs, made once for each account (Users::prepare).
+    if (!$background && $action!=='logout') $auth->prepare($key);
     // Release the session lock: thumbnails, polling and long generations must not wait for one another.
     if (!in_array($action,['logout','password'],true)) session_write_close();
     // Once per account: the albums the stories made before keep their pictures out of the library (Stories::adoptAlbums).
@@ -304,7 +307,7 @@ try {
     }
     // The hosting test (Configurações): processes that only wait, to see when and how this server stops each kind. Only
     // the administrator runs it: it starts processes that live up to 10 minutes and shows how the server is set up.
-    if (str_starts_with($action,'host-test')) $auth->requireAdmin(t('Only the administrator can use the hosting test.'));
+    if (str_starts_with($action,'host-test')) $auth->requireAdmin(t('Only an administrator can use the hosting test.'));
     if ($action==='host-test-status') Studio\json(['test'=>(new Studio\HostTest($vault->dir))->status()]);
     if ($action==='host-test-start') Studio\json(['test'=>(new Studio\HostTest($vault->dir))->begin((int)($input['seconds']??600))]);
     if ($action==='host-test' || $action==='host-test-plain') {
@@ -330,11 +333,11 @@ try {
     if ($action==='balance') Studio\json($vault->balance($key));
     // The balance of one account (openai, claude, gemini: Vault::ACCOUNTS); OpenAI's when none is named.
     if ($action==='billing') { $vault->setBilling(is_array($input['billing']??null)?$input['billing']:null,$key,is_string($input['account']??null)?$input['account']:'openai'); Studio\json($vault->balance($key)); }
-    if ($action==='account') { $users->rename($auth->user()['id'],(string)($input['name']??'')); Studio\json(['user'=>Users::summary($users->find($auth->user()['id']))]); }
+    if ($action==='account') { $users->rename($auth->user()['id'],(string)($input['name']??'')); Studio\json(['user'=>$users->summary($users->find($auth->user()['id']))]); }
     // MCP access for the signed-in account: the token is returned once and never stored in a readable form.
     if ($action==='mcp-token') {
         $token=$users->issueToken($auth->user()['id'],$key);
-        Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php','user'=>Users::summary($users->find($auth->user()['id']))]);
+        Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php','user'=>$users->summary($users->find($auth->user()['id']))]);
     }
     // The GPU worker (a notebook on a GPU, such as Google Colab): its token, shown once, how it is, when it turns itself
     // off, a request to turn it off now, how it saves the pictures, and the LoRAs of its image models.
@@ -352,18 +355,22 @@ try {
         if ($action==='gpu-lora') Studio\json(['loras'=>$gpu->saveLora($input,$key)]);
         if ($action==='gpu-lora-delete') Studio\json(['loras'=>$gpu->deleteLora((string)($input['id']??''),$key)]);
     }
-    if ($action==='mcp-revoke') { $users->revokeToken($auth->user()['id']); Studio\json(['user'=>Users::summary($users->find($auth->user()['id']))]); }
-    if ($action==='users') { $auth->requireAdmin(); Studio\json(['users'=>$users->all()]); }
+    if ($action==='mcp-revoke') { $users->revokeToken($auth->user()['id']); Studio\json(['user'=>$users->summary($users->find($auth->user()['id']))]); }
+    // Whether this account lets an administrator give it a new password (and so open it). Its own choice only.
+    if ($action==='recovery') Studio\json(['user'=>$users->summary($users->setRecoverable($auth->user(),$key,($input['on']??null)===true))]);
+    if ($action==='users') { $auth->requireAdmin(); Studio\json(['users'=>$users->all(),'can_reset'=>$users->canRecover($auth->user(),$key)]); }
     if ($action==='user-create') {
         $auth->requireAdmin();
         // A new account gets its own random key; its library starts empty and only its password (or token) opens it.
         $newKey=random_bytes(32);
-        $created=$users->create((string)($input['name']??''),(string)($input['password']??''),$newKey);
+        $created=$users->create((string)($input['name']??''),(string)($input['password']??''),$newKey,($input['admin']??false)===true);
+        // A new administrator gets the recovery secret now.
+        if ($created['admin']) $auth->prepare($key);
         $copyKey=!empty($input['copy_api_key']) ? $vault->apiKey($key) : '';
         if ($copyKey!=='') { $vault->useOwner($created['id']); $vault->setApiKey($copyKey,$newKey); $vault->useOwner($auth->user()['id']); sodium_memzero($copyKey); }
         $token=!empty($input['mcp']) ? $users->issueToken($created['id'],$newKey) : null;
         sodium_memzero($newKey);
-        Studio\json(['user'=>Users::summary($users->find($created['id'])),'token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php'],201);
+        Studio\json(['user'=>$users->summary($users->find($created['id'])),'token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php'],201);
     }
     if ($action==='user-delete') {
         $auth->requireAdmin();
@@ -371,7 +378,38 @@ try {
         if ($id===$auth->user()['id']) throw new HttpError(409,t('You cannot delete your own user.'));
         $auth->confirmPassword((string)($input['password']??''));
         if (!$users->find($id)) throw new HttpError(404,t('User not found.'));
-        $users->delete($id); Studio\json(['ok'=>true]);
+        $users->delete($id,$auth->user(),$key); Studio\json(['ok'=>true]);
+    }
+    // An administrator edits another user (or themselves): the name, the administrator role, and a new password for
+    // an account that allows recovery. The role and the password need the administrator's own password. Nothing of
+    // the account's library, stories, keys or MCP access changes.
+    if ($action==='user-update') {
+        $auth->requireAdmin();
+        $id=(string)($input['id']??''); Vault::validId($id);
+        $target=$users->find($id);
+        if (!$target) throw new HttpError(404,t('User not found.'));
+        $name=isset($input['name']) ? Users::cleanName((string)$input['name']) : null;
+        if ($name!==null && ($other=$users->findByName($name)) && $other['id']!==$id) throw new HttpError(409,t('A user with that name already exists.'));
+        $admin=is_bool($input['admin']??null) && $input['admin']!==(bool)$target['admin'] ? $input['admin'] : null;
+        $password=(string)($input['password']??'');
+        if ($password!=='') { Users::checkPassword($password); $users->checkReset($auth->user(),$key,$id); }
+        if ($admin===false && $users->adminCount()<=1) throw new HttpError(409,t('There must always be at least one administrator. Make another user an administrator first.'));
+        if ($admin!==null || $password!=='') {
+            // A missing password doesn't count as a wrong one.
+            if ((string)($input['current']??'')==='') throw new HttpError(403,t('Type your password to confirm.'));
+            $auth->confirmPassword((string)$input['current']);
+        }
+        if ($password!=='') $users->resetPassword($auth->user(),$key,$id,$password);
+        if ($name!==null && $name!==$target['name']) $users->rename($id,$name);
+        if ($admin!==null) $users->setAdmin($auth->user(),$key,$id,$admin);
+        Studio\json(['user'=>$users->summary($users->find($id)),'self'=>$users->summary($users->find($auth->user()['id']))]);
+    }
+    // An administrator turns off another user's MCP access (a lost or leaked token): the user can make a new one.
+    if ($action==='user-mcp-revoke') {
+        $auth->requireAdmin();
+        $id=(string)($input['id']??''); Vault::validId($id);
+        if (!$users->find($id)) throw new HttpError(404,t('User not found.'));
+        $users->revokeToken($id); Studio\json(['user'=>$users->summary($users->find($id))]);
     }
     if ($action==='gallery') {
         Studio\json($vault->gallery($key,mb_substr((string)($_GET['q']??''),0,200),($_GET['favorite']??'')==='1',($_GET['trash']??'')==='1',
@@ -390,7 +428,8 @@ try {
     // Whether an album's items show in the library too, or only in the album.
     if ($action==='album-library') { $vault->setAlbumLibrary((string)($input['id']??''),($input['library']??true)!==false); Studio\json(['ok'=>true]); }
     if ($action==='album-create') {
-        $album=$vault->createAlbum((string)($input['name']??''),$key);
+        // kind music: an album of the Audio section's tracks.
+        $album=$vault->createAlbum((string)($input['name']??''),$key,($input['kind']??null)==='music'?['kind'=>'music']:null);
         if (!empty($input['ids'])) $album['count']=$vault->bulk('album-add',$input['ids'],$album['id']);
         Studio\json(['album'=>$album],201);
     }
@@ -413,8 +452,8 @@ try {
         // Trashed images stay viewable so the trash can show what it holds.
         $id=(string)($_GET['id']??''); $variant=($_GET['variant']??'')==='thumb'?'thumb':'full';
         $item=$vault->image($id,$key,true); $bytes=$vault->bytes($id,$variant,$key,true);
-        // A video's still is its poster, a frame picked when it was uploaded.
-        if (($item['kind']??'')==='video') { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
+        // A video's still is its poster, a frame picked when it was uploaded; a track's, its cover.
+        if (in_array($item['kind']??'',['video','audio','3d'],true)) { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
         header('Content-Type: '.($variant==='thumb'?'image/webp':$item['mime']));
         if (isset($_GET['download'])) header('Content-Disposition: attachment; filename="atelier-'.$id.'.'.(['image/png'=>'png','image/jpeg'=>'jpg','image/webp'=>'webp'][$item['mime']]).'"');
         header('Content-Length: '.strlen($bytes)); echo $bytes; exit;
@@ -443,6 +482,8 @@ try {
         if (isset($input['parent_id'])) Studio\json(['image'=>!empty($input['crop'])
             ? $vault->croppedImage((string)$bytes,(string)$input['parent_id'],$key)
             : $vault->cleanedImage((string)$bytes,(string)$input['parent_id'],(string)($input['clean']??''),$key)],201);
+        // A view of a 3D model drawn by the page's viewer links back to the model.
+        if (is_string($input['model']??null)) Studio\json(['image'=>$vault->viewImage((string)$bytes,$input['model'],$key)],201);
         // A frame saved from a video says which video and where in it.
         $source=is_array($input['source']??null) ? $input['source'] : null;
         Studio\json(['image'=>$vault->importImage((string)$bytes,(string)($input['name']??''),$key,$source)],201);
@@ -481,6 +522,92 @@ try {
         if ($partial) header("Content-Range: bytes $first-$last/$size");
         if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($item['mime']==='video/webm'?'webm':'mp4').'"');
         // The status line is already out: a failure past this point can only be logged.
+        try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
+        catch (Throwable $e) { Studio\logFailure($e); }
+        exit;
+    }
+    // The Audio section: its tracks (voices, songs, sounds from the device) and music albums, a track with its versions,
+    // a voice or song for the GPU, a sound uploaded (video-start, video-chunk) made a track, and the helper that writes
+    // the lyrics and the style, or the text of a voice, for the model chosen (MusicPrompt).
+    if ($action==='audio-list') {
+        $tracks=$vault->tracks($key,($_GET['trash']??'')==='1');
+        Studio\json(['tracks'=>$tracks,'albums'=>array_values(array_filter($vault->albums($key),fn($a)=>$a['kind']==='music')),'models'=>Studio\Audio::shown()]);
+    }
+    if ($action==='audio-detail') {
+        $item=$vault->audio((string)($_GET['id']??''),$key);
+        Studio\json(['track'=>$item,'lineage'=>$item['deleted']===null?$vault->lineage($item['id'],$key):null,
+            'cover_prompt'=>Studio\Audio::coverPrompt($item,'cover'),'poster_prompt'=>Studio\Audio::coverPrompt($item,'poster')]);
+    }
+    // What a request would send to its model (the song or the text in its form), shown before making it.
+    if ($action==='audio-preview') {
+        $media=[];
+        if (is_string($input['voice_id']??null) && $input['voice_id']!=='') $media[]=['role'=>'voice'];
+        if (is_string($input['source_id']??null) && $input['source_id']!=='') $media[]=['role'=>'source'];
+        // Only shown: the consent a clone needs is asked when it is made.
+        $prepared=Studio\Audio::prepare(Studio\Audio::options(['consent'=>true]+$input,$media))['prepared'];
+        Studio\json(['shown'=>(string)($prepared['shown']??''),'prepared'=>$prepared]);
+    }
+    if ($action==='audio-create') { $created=$jobs->createAudio($input,$key); Studio\json(['job'=>$created[0],'jobs'=>$created],201); }
+    if ($action==='audio-finish') Studio\json(['track'=>$vault->importAudio($input,$key)],201);
+    if ($action==='audio-update') Studio\json(['track'=>$vault->updateAudio((string)($input['id']??''),is_string($input['title']??null)?$input['title']:null,is_string($input['transcript']??null)?$input['transcript']:null,$key)]);
+    // The cover of a track or of a music album: a picture of the library, or none (image null).
+    if ($action==='audio-cover') {
+        $image=is_string($input['image']??null) && $input['image']!=='' ? $input['image'] : null;
+        if (is_string($input['album']??null)) { $vault->setAlbumArt($input['album'],$image,$key); Studio\json(['ok'=>true]); }
+        Studio\json(['track'=>$vault->setAudioCover((string)($input['id']??''),$image,$key)]);
+    }
+    if ($action==='audio-album-prompt') {
+        $album=(string)($input['album']??''); $found=null;
+        foreach ($vault->albums($key) as $a) if ($a['id']===$album && $a['kind']==='music') $found=$a;
+        if ($found===null) throw new HttpError(404,t('Album not found.'));
+        $tracks=array_values(array_filter($vault->tracks($key),fn($t)=>in_array($album,$t['albums'],true)));
+        Studio\json(['cover_prompt'=>Studio\Audio::albumPrompt($found['name'],$tracks,'cover'),'poster_prompt'=>Studio\Audio::albumPrompt($found['name'],$tracks,'poster')]);
+    }
+    if ($action==='music-prompt') {
+        if (function_exists('set_time_limit')) @set_time_limit(150);
+        Studio\json((new Studio\MusicPrompt($vault))->write($input,$key));
+    }
+    if ($action==='audio') {
+        // As a video plays: byte ranges as it seeks, an open range cut to 8 MB; a download (?download=1) sends the whole file.
+        $item=$vault->audio((string)($_GET['id']??''),$key); $size=(int)$item['size']; $download=isset($_GET['download']);
+        try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$download?$size:8*Vault::VIDEO_CHUNK); }
+        catch (HttpError) { http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
+        @ini_set('zlib.output_compression','0');
+        while (ob_get_level()>0 && @ob_end_clean());
+        if (function_exists('set_time_limit')) @set_time_limit(0);
+        http_response_code($partial?206:200);
+        header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
+        if ($partial) header("Content-Range: bytes $first-$last/$size");
+        if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.Studio\Audio::extension((string)$item['mime']).'"');
+        try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
+        catch (Throwable $e) { Studio\logFailure($e); }
+        exit;
+    }
+    // 3D models (Model3d): the models of the GPU, a model made from a picture, the file for the page's viewer (or a
+    // download), the cover and the rotation the viewer chose, and the views saved from it (import with model).
+    if ($action==='model3d-models') Studio\json(Studio\Model3d::shown());
+    if ($action==='model3d-create') { $created=$jobs->create3d($input,$key); Studio\json(['job'=>$created[0],'jobs'=>$created],201); }
+    if ($action==='model3d-detail') {
+        $item=$vault->model3d((string)($_GET['id']??''),$key);
+        Studio\json(['model'=>$item,'views'=>$item['deleted']===null?$vault->modelViews($item['id'],$key):[]]);
+    }
+    if ($action==='model3d-cover') {
+        $image=OpenAI::imageInput((string)($input['data']??''));
+        Studio\json(['model'=>$vault->setModelCover((string)($input['id']??''),(string)base64_decode(substr($image['url'],strpos($image['url'],',')+1),true),$key)]);
+    }
+    if ($action==='model3d-tilt') Studio\json(['model'=>$vault->setModelTilt((string)($input['id']??''),is_int($input['tilt']??null)?$input['tilt']:-1,$key)]);
+    if ($action==='model3d') {
+        // The viewer reads the whole file; a download (?download=1) gets it as an attachment named for its format.
+        $item=$vault->model3d((string)($_GET['id']??''),$key); $size=(int)$item['size']; $download=isset($_GET['download']);
+        try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$size); }
+        catch (HttpError) { http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
+        @ini_set('zlib.output_compression','0');
+        while (ob_get_level()>0 && @ob_end_clean());
+        if (function_exists('set_time_limit')) @set_time_limit(0);
+        http_response_code($partial?206:200);
+        header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
+        if ($partial) header("Content-Range: bytes $first-$last/$size");
+        if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.$item['format'].'"');
         try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
         catch (Throwable $e) { Studio\logFailure($e); }
         exit;

@@ -62,7 +62,11 @@ $iconVersion = Studio\iconVersion();
       <button type="button" data-section="images" aria-pressed="true" title="<?= e('Images') ?>"><span data-icon="image"></span><span><?= e('Images') ?></span></button>
       <button type="button" data-section="stories" aria-pressed="false" title="<?= e('Stories') ?>"><span data-icon="book"></span><span><?= e('Stories') ?></span></button>
       <button type="button" data-section="vn" aria-pressed="false" title="<?= e('Visual novels: a script with choices, routes and endings, sprites, backgrounds, a playable preview and Ren\'Py') ?>"><span data-icon="dialogue"></span><span>Visual Novel</span></button>
+      <button type="button" data-section="audio" aria-pressed="false" title="<?= e('Audio: voices and songs made on your GPU (Colab), with covers, versions and albums') ?>"><span data-icon="music"></span><span><?= e('Audio') ?></span></button>
     </div>
+    <label class="section-select"><span class="sr-only"><?= e('Section') ?></span><select id="section-select">
+      <option value="images"><?= e('Images') ?></option><option value="stories"><?= e('Stories') ?></option><option value="vn">Visual Novel</option><option value="audio"><?= e('Audio') ?></option>
+    </select></label>
     <span class="grow"></span>
     <button id="activity" class="activity" type="button" hidden><span class="spinner small" aria-hidden="true"></span><span id="activity-text"></span></button>
     <button id="gpu-chip" class="balance-chip gpu-chip" type="button" hidden><span class="gpu-dot" aria-hidden="true"></span><span class="balance-label">GPU</span><span class="balance-text" id="gpu-chip-text"></span></button>
@@ -176,6 +180,7 @@ from behind, looking at the sea') ?>"></textarea></label>
             <button type="button" data-origin="generated" aria-pressed="false" title="<?= e('Made here: generated, edited, expanded, upscaled') ?>"><?= e('Generated') ?></button>
             <button type="button" data-origin="imported" aria-pressed="false" title="<?= e('Brought from the computer, pasted or saved from videos') ?>"><?= e('Imported', ['ctx' => 'filter']) ?></button>
             <button type="button" data-origin="video" aria-pressed="false"><?= e('Videos') ?></button>
+            <button type="button" data-origin="3d" aria-pressed="false" title="<?= e('3D models made on the GPU') ?>">3D</button>
             <button type="button" data-origin="hidden" aria-pressed="false" aria-label="<?= e('Hidden', ['ctx' => 'filter']) ?>" title="<?= e('Hidden: items taken out of the library with Hide. They stay only here (and in the reference picker).') ?>"><span data-icon="eye-off"></span><span class="seg-text"><?= e('Hidden', ['ctx' => 'filter']) ?></span></button>
           </div>
           <button type="button" id="favorites-only" class="chip icon-only" aria-pressed="false" data-icon="star" aria-label="<?= e('Favorites only') ?>" title="<?= e('Favorites only') ?>"></button>
@@ -231,6 +236,8 @@ from behind, looking at the sea') ?>"></textarea></label>
     </section>
     <section class="story" id="story" hidden></section>
   </div>
+
+  <div class="audio" id="audio-view" hidden></div>
 </div>
 
 <dialog id="story-doc-dialog" class="sheet wide story-doc-sheet" aria-labelledby="story-doc-title">
@@ -379,16 +386,18 @@ from behind, looking at the sea') ?>"></textarea></label>
     </header>
 
     <aside class="versions" id="versions-aside" aria-label="<?= e('Versions') ?>">
-      <div class="panel-head image-only">
+      <div class="panel-head">
         <h3 id="versions-title" title="<?= e('↑ and ↓ go through the versions in the order of this list') ?>"><?= e('Versions') ?></h3>
         <div class="segmented small" role="group" aria-label="<?= e('Version view') ?>">
           <button type="button" data-versions="tree" aria-pressed="true"><span data-icon="branch"></span><?= e('Tree') ?></button>
           <button type="button" data-versions="time" aria-pressed="false"><span data-icon="clock"></span><?= e('Chronological') ?></button>
         </div>
       </div>
-      <div id="versions-list" class="versions-list image-only"></div>
-      <div class="panel-head video-only" id="stack-head" hidden><h3 title="<?= e('↑ and ↓ go through the stack\'s items') ?>"><?= e('Stack') ?></h3><span id="stack-count" class="muted"></span></div>
-      <div id="stack-list" class="versions-list stack-list video-only" hidden></div>
+      <div id="versions-list" class="versions-list"></div>
+      <div id="frames-part" class="frames-part video-only">
+        <div class="panel-head"><h3><?= e('Saved frames') ?></h3><span id="frames-count" class="muted"></span></div>
+        <div id="frames-list" class="versions-list"></div>
+      </div>
       <div id="cover-bar" class="cover-bar" hidden>
         <p id="cover-note" class="hint"></p>
         <button type="button" id="cover-toggle" class="btn secondary small"></button>
@@ -400,8 +409,6 @@ from behind, looking at the sea') ?>"></textarea></label>
           <button type="button" id="stack-undo" class="btn ghost small"><span data-icon="variations"></span><span><?= e('Undo the stack') ?></span></button>
         </div>
       </div>
-      <div class="panel-head video-only"><h3><?= e('Saved frames') ?></h3><span id="frames-count" class="muted"></span></div>
-      <div id="frames-list" class="versions-list video-only"></div>
     </aside>
 
     <div class="col-handle at-start" data-resize="side" data-target=".inspector" role="separator" aria-orientation="vertical" tabindex="0" aria-label="<?= e('Width of the edit column') ?>" title="<?= e('Drag to change the column\'s width. Double-click to go back to the default.') ?>"></div>
@@ -422,6 +429,7 @@ from behind, looking at the sea') ?>"></textarea></label>
       <div class="stage-bar" id="stage-bar">
         <button type="button" id="compare" class="chip" aria-pressed="false" hidden><span data-icon="compare"></span><span id="compare-text"><?= e('Compare') ?></span></button>
         <button type="button" id="animate-open" class="chip image-only" title="<?= e('A video with sound that starts from this image, made on your GPU (Colab).') ?>"><span data-icon="video"></span><span><?= e('Animate') ?></span></button>
+        <button type="button" id="model3d-open" class="chip image-only" title="<?= e('A 3D model of this picture (a mesh or a gaussian splat), made on your GPU (Colab). Best with one whole object on a plain background.') ?>"><span data-icon="cube"></span><span><?= e('Make 3D') ?></span></button>
         <span id="stage-meta" class="muted"></span>
         <button type="button" id="zoom-reset" class="chip" hidden title="<?= e('Fit to the screen (key 0)') ?>"><span id="zoom-text">100%</span><span><?= e('Fit') ?></span></button>
       </div>
@@ -453,34 +461,37 @@ from behind, looking at the sea') ?>"></textarea></label>
 
     <aside class="inspector">
       <div id="video-panel" class="inspector-body video-only">
-        <section class="stack">
-          <h3><?= e('Current frame') ?></h3>
-          <p class="frame-now"><strong id="frame-label"></strong><span id="frame-at" class="muted"></span></p>
-          <div class="frame-actions">
-            <button type="button" id="frame-edit" class="btn primary"><span data-icon="pencil"></span><?= e('Edit this frame') ?></button>
-            <button type="button" id="frame-upscale" class="btn secondary"><span data-icon="upscale"></span><?= e('Upscale', ['ctx' => 'action']) ?></button>
-            <button type="button" id="frame-reference" class="btn secondary"><span data-icon="image-plus"></span><?= e('Use as reference') ?></button>
-            <button type="button" id="frame-animate" class="btn secondary"><span data-icon="video"></span><?= e('Continue as a video') ?></button>
-            <button type="button" id="frame-save" class="btn secondary"><span data-icon="camera"></span><?= e('Save to the gallery') ?></button>
-            <button type="button" id="frame-download" class="btn ghost"><span data-icon="download"></span><?= e('Download PNG') ?></button>
-          </div>
-          <p id="frame-status" class="hint" aria-live="polite"></p>
-          <p class="hint"><?= e('Comma and period move one frame; with Shift, 10. ← and → go to the previous or next item. Space plays or pauses. The mouse wheel zooms in to check details. The frame is saved at the video\'s resolution.') ?></p>
-        </section>
-        <section class="stack" id="video-from-part">
-          <h3><?= e('A new video from this one') ?></h3>
-          <p class="hint"><?= e('On the GPU: continue it, redo it following its movement, or replace a part of it.') ?></p>
-          <div><button type="button" id="video-from" class="btn secondary"><span data-icon="video"></span><?= e('Make a video from this one') ?></button></div>
-        </section>
         <section id="video-upload" class="upload-box" hidden>
           <div class="upload-head"><span id="video-upload-text" class="grow"></span><button type="button" id="video-upload-action" class="link-btn"></button></div>
           <div class="progress" aria-hidden="true"><span id="video-upload-bar"></span></div>
         </section>
-        <section class="info">
-          <h3><?= e('Video') ?></h3>
+        <section class="stack frame-part">
+          <div class="form-head"><h3 id="frame-label"></h3><span id="frame-at" class="frame-at muted"></span></div>
+          <div class="tools frame-actions" role="group" aria-label="<?= e('What to do with the frame on screen') ?>">
+            <button type="button" id="frame-edit" class="tool" title="<?= e('Edit this frame') ?>"><span data-icon="pencil"></span><span><?= e('Edit', ['ctx' => 'action']) ?></span></button>
+            <button type="button" id="frame-upscale" class="tool" title="<?= e('Upscale this frame') ?>"><span data-icon="upscale"></span><span><?= e('Upscale', ['ctx' => 'action']) ?></span></button>
+            <button type="button" id="frame-reference" class="tool" title="<?= e('Use as reference') ?>"><span data-icon="image-plus"></span><span><?= e('Reference') ?></span></button>
+            <button type="button" id="frame-animate" class="tool" title="<?= e('A video with sound that starts from this frame, made on your GPU (Colab).') ?>"><span data-icon="video"></span><span><?= e('Animate') ?></span></button>
+            <button type="button" id="frame-save" class="tool" title="<?= e('Save to the gallery') ?>"><span data-icon="camera"></span><span><?= e('Save') ?></span></button>
+            <button type="button" id="frame-download" class="tool" title="<?= e('Download PNG') ?>"><span data-icon="download"></span><span><?= e('Download') ?></span></button>
+          </div>
+          <p id="frame-status" class="hint" aria-live="polite"></p>
+        </section>
+        <section class="info" aria-label="<?= e('Details') ?>">
+          <div class="info-head">
+            <h3>Prompt</h3>
+            <span class="grow"></span>
+            <button type="button" id="video-info-copy" class="icon-btn small" data-icon="copy" title="<?= e('Copy prompt') ?>" aria-label="<?= e('Copy prompt') ?>"></button>
+          </div>
+          <p id="video-info-prompt" class="prompt-text"></p>
+          <div class="action-grid">
+            <button type="button" id="video-reuse" class="btn secondary small" hidden><span data-icon="compose"></span><?= e('Use prompt') ?></button>
+            <button type="button" id="video-from" class="btn secondary small" title="<?= e('On the GPU: continue it, redo it following its movement, or replace a part of it.') ?>"><span data-icon="video"></span><?= e('Make a video from this one') ?></button>
+          </div>
           <dl id="video-details" class="details"></dl>
           <label><?= e('Frames per second') ?><select id="video-fps"></select></label>
           <p id="video-fps-hint" class="hint"></p>
+          <p class="hint"><?= e('Comma and period move one frame; with Shift, 10. ← and → go to the previous or next item. Space plays or pauses. The mouse wheel zooms in to check details. The frame is saved at the video\'s resolution.') ?></p>
         </section>
       </div>
 
@@ -641,6 +652,7 @@ from behind, looking at the sea') ?>"></textarea></label>
             <button type="button" id="regenerate" class="btn secondary small"><span data-icon="redo"></span><?= e('Generate again') ?></button>
             <button type="button" id="as-reference" class="btn secondary small"><span data-icon="image-plus"></span><?= e('Use as reference') ?></button>
             <button type="button" id="open-video" class="btn secondary small" hidden><span data-icon="video"></span><?= e('Open in the video') ?></button>
+            <button type="button" id="open-model" class="btn secondary small" hidden><span data-icon="cube"></span><?= e('Open the 3D model') ?></button>
             <button type="button" id="convert-jpeg" class="btn secondary small" hidden title="<?= e('Replace this PNG or WebP with a JPEG, several times smaller') ?>"><span data-icon="image"></span><?= e('Convert to JPEG') ?></button>
           </div>
           <dl id="info-details" class="details"></dl>
@@ -814,9 +826,15 @@ from behind, looking at the sea') ?>"></textarea></label>
             <label><?= e('New password') ?><input id="new-password" type="password" autocomplete="new-password" minlength="12" required></label>
             <label><?= e('Confirm new password') ?><input id="new-password-confirm" type="password" autocomplete="new-password" minlength="12" required></label>
           </div>
-          <p class="hint"><?= e('At least 12 characters. The other open sessions are ended. A forgotten password cannot be recovered: without it, the library does not open.') ?></p>
+          <p class="hint"><?= e('At least 12 characters. The other open sessions are ended.') ?></p>
           <div class="row-end"><button type="submit" class="btn primary small"><?= e('Change password') ?></button></div>
         </form>
+        <div class="settings-card stack" id="recovery-card">
+          <h4><?= e('If you forget your password') ?></h4>
+          <label class="switch"><input type="checkbox" id="recovery-on"><span class="switch-track" aria-hidden="true"></span><span><?= e('Let an administrator give me a new password') ?></span></label>
+          <p class="hint"><?= e('With this on, an administrator can give you a new password without anything in your library being lost; in exchange, they can also open your library. With it off, only your password opens it, not even an administrator, and a forgotten password cannot be recovered.') ?></p>
+          <p id="recovery-status" class="hint"></p>
+        </div>
       </section>
 
       <section class="settings-pane" id="settings-language" aria-labelledby="settings-language-title" hidden>
@@ -886,11 +904,11 @@ from behind, looking at the sea') ?>"></textarea></label>
           <ol>
             <li><?= e('Make a token here and copy it.') ?></li>
             <li><?= e('Open the notebook in Colab. In Secrets (the key on the left), add ATELIER_URL with this site\'s address and ATELIER_TOKEN with the token, with notebook access on. HF_TOKEN and CIVITAI_TOKEN are only for models and LoRAs that ask you to sign in.') ?></li>
-            <li><?= e('Choose the A100 or G4 GPU (Runtime › Change runtime type) and Runtime › Run all. Other GPUs, such as the L4, are too small for the models. Requests made meanwhile wait in line.') ?></li>
+            <li><?= e('Choose a GPU (Runtime › Change runtime type) and Runtime › Run all. Videos, pictures and 3D meshes need an A100 or G4; voices, music and 3D splats also run on a T4 or L4, which Colab gives more easily. Requests made meanwhile wait in line.') ?></li>
           </ol>
           <p class="hint"><?= e('In Colab Pro keep the notebook\'s tab open while you use it. An A100 80 GB uses about 7 to 15 compute units per hour, while it is on.') ?></p>
           <p class="hint" id="gpu-license"></p>
-          <p class="hint"><?= e('Colab does not allow deepfakes: don\'t put real people\'s faces in videos or pictures made there.') ?></p>
+          <p class="hint"><?= e('Colab does not allow deepfakes: don\'t put real people\'s faces in videos or pictures made there, and clone only your own voice or one whose owner allowed it.') ?></p>
         </div>
       </section>
 
@@ -911,7 +929,7 @@ from behind, looking at the sea') ?>"></textarea></label>
       <section class="settings-pane" id="settings-users" aria-labelledby="settings-users-title" hidden>
         <div class="pane-head">
           <h3 id="settings-users-title"><?= e('Users') ?></h3>
-          <p class="hint"><?= e('Each user has their own password, their own keys and their own library, encrypted with a key of their own. Nobody sees the others\' images, not even the administrator. A forgotten password cannot be recovered.') ?></p>
+          <p class="hint"><?= e('Each user has their own password, their own keys and their own library, encrypted with a key of their own, and nobody sees the others\' images here. Changing who is an administrator changes nothing in anyone\'s library. An administrator can give a new password to a user who allows it (in Name and password), with nothing lost; that also lets them open that user\'s library.') ?></p>
         </div>
         <div id="users-list" class="users"></div>
         <form id="user-form" class="settings-card stack user-form">
@@ -923,6 +941,7 @@ from behind, looking at the sea') ?>"></textarea></label>
           </div>
           <label class="switch"><input type="checkbox" id="user-copy-key" checked><span class="switch-track" aria-hidden="true"></span><span><?= e('Use the same OpenAI key as me') ?></span></label>
           <label class="switch"><input type="checkbox" id="user-mcp"><span class="switch-track" aria-hidden="true"></span><span><?= e('Create MCP access for this user') ?></span></label>
+          <label class="switch"><input type="checkbox" id="user-admin"><span class="switch-track" aria-hidden="true"></span><span><?= e('Administrator') ?></span></label>
           <div class="row-end"><button type="submit" class="btn primary small"><?= e('Create user') ?></button></div>
         </form>
         <div id="user-created" class="settings-card stack" hidden></div>

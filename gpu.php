@@ -5,7 +5,7 @@ declare(strict_types=1);
 // worker never needs an address of its own. Authenticated by the account's worker token, never by cookies:
 //   POST gpu.php?action=hello|pulse|claim|progress|upload|finish|fail|bye   Authorization: Bearer <token>, JSON body
 //   POST gpu.php?action=chunk&job=<id>&upload=<id>&offset=<n>                a piece of the video or picture, raw bytes
-//   POST gpu.php?action=media&job=<id>&index=<n>&offset=<n>                  a piece of a video the request starts from
+//   POST gpu.php?action=media&job=<id>&index=<n>&offset=<n>                  a piece of a video or a track the request starts from
 //   POST gpu.php?action=input&job=<id>&index=<n|mask>                        a picture a picture request sends
 //   POST gpu.php?action=worker                                               the worker's code, as this server has it
 require __DIR__.'/app/bootstrap.php';
@@ -86,7 +86,7 @@ try {
             // A token revoked (or replaced) while this call waits takes no request: its notebook turns off instead.
             if (!$first && !$gpu->resolveToken($token)) throw new HttpError(401,t('Invalid or revoked worker token. Make a new one in Atelier, Settings › GPU.'));
             $first=false;
-            $job=$jobs->claimGpu($engines,$key);
+            $job=$jobs->claimGpu($engines,$key,is_int($input['vram']??null)?$input['vram']:null);
             if ($job!==null) break;
             $directives=$gpu->directives();
             if ($directives['stop'] || microtime(true)>=$until || connection_aborted()) break;
@@ -115,7 +115,7 @@ try {
         Studio\json(['received'=>$vault->appendUpload($upload,$offset,$data,$key)]);
     }
     if ($action==='finish') {
-        $info=array_intersect_key($input,array_flip(['width','height','duration','fps','frames','audio','seed','took','gpu','planned_prompt']));
+        $info=array_intersect_key($input,array_flip(['width','height','duration','fps','frames','audio','seed','took','gpu','planned_prompt','sample_rate','channels','faces','vertices','gaussians']));
         Studio\json(['job'=>$jobs->finishVideo((string)($input['job']??''),(string)($input['upload']??''),$info,(string)($input['poster']??''),$key)]);
     }
     if ($action==='fail') Studio\json(['job'=>$jobs->failVideo((string)($input['job']??''),(string)($input['error']??''),($input['cancelled']??false)===true,$key)]);

@@ -136,12 +136,13 @@ trait McpStudio
                 'inputSchema'=>['type'=>'object','properties'=>['image_ids'=>$ids(20, 'Library pictures.'),
                     'quality'=>['type'=>'integer','minimum'=>Gpu::JPEG_QUALITY[0],'maximum'=>Gpu::JPEG_QUALITY[1],'description'=>'JPEG quality. Default: the one of Settings › GPU ('.Gpu::DEFAULT_JPEG_QUALITY.' if never changed).']],'required'=>['image_ids']]],
             ['name'=>'list_albums','title'=>'List albums','annotations'=>$read,
-                'description'=>'The account\'s albums: id, name, how many items, cover, whether their items also show in the library, and the story, comic or visual novel an album belongs to.',
+                'description'=>'The account\'s albums: id, name, how many items, cover, whether their items also show in the library, and the story, comic or visual novel an album belongs to (made_by music: a music album of the Audio section; covers: the covers made for tracks).',
                 'inputSchema'=>['type'=>'object','properties'=>new \stdClass()]],
             ['name'=>'create_album','title'=>'Create album','annotations'=>$local,
-                'description'=>'Create an album, optionally with items already in it.',
+                'description'=>'Create an album, optionally with items already in it. With music true, a music album of the Audio section, for tracks (update_album adds and removes them by id).',
                 'inputSchema'=>['type'=>'object','properties'=>['name'=>['type'=>'string','maxLength'=>120],'image_ids'=>$ids(500, 'Items to put in it.'),
-                    'show_in_library'=>['type'=>'boolean','description'=>'false keeps its items out of the library: they show only in the album (default true).']],'required'=>['name']]],
+                    'show_in_library'=>['type'=>'boolean','description'=>'false keeps its items out of the library: they show only in the album (default true).'],
+                    'music'=>['type'=>'boolean','description'=>'true: a music album, for tracks (list_audio). Default false.']],'required'=>['name']]],
             ['name'=>'update_album','title'=>'Update album','annotations'=>$same,
                 'description'=>'Rename an album, choose whether its items show in the library, and add items to it or take them out (they stay in the library).',
                 'inputSchema'=>['type'=>'object','properties'=>['album_id'=>$albumId,'name'=>['type'=>'string','maxLength'=>120],'show_in_library'=>['type'=>'boolean'],
@@ -653,7 +654,9 @@ trait McpStudio
     private function createAlbum(array $args): array
     {
         $name = self::text($args, 'name', 120, true);
-        $album = $this->vault->createAlbum((string)$name, $this->key, null, ($args['show_in_library'] ?? true) !== false);
+        // A music album holds tracks of the Audio section (its own covers, its tracks in order there).
+        $music = ($args['music'] ?? false) === true;
+        $album = $this->vault->createAlbum((string)$name, $this->key, $music ? ['kind'=>'music'] : null, $music ? null : ($args['show_in_library'] ?? true) !== false);
         $count = isset($args['image_ids']) ? $this->vault->bulk('album-add', self::ids($args), $album['id']) : 0;
         return self::answer(['album_id'=>$album['id'],'name'=>$album['name'],'count'=>$count,'show_in_library'=>$album['library']]);
     }

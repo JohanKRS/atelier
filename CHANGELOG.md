@@ -4,6 +4,62 @@ What changed in each version of Atelier. Versions follow [Semantic Versioning](h
 
 To update an install, replace the app files with the ones from the new zip and keep `config.php`, `data-dir.php` (if present) and the data folder.
 
+## [Unreleased]
+
+### Library
+
+- **A video's page now looks like a picture's**, so going from one to the other in a stack no longer changes the whole screen:
+  - The **versions column** is the same: the title (**Versions** or **Stack**), the **Tree** and **Chronological** switch, the same list with the same lines between versions, and the cover and stack bars at the bottom. A video's **Saved frames** sit between the list and those bars. ↑ and ↓ follow the list, as for a picture.
+  - The **left column** has the same layout: the frame on screen with its tools in the same grid as a picture's edit tools (**Edit**, **Upscale**, **Reference**, **Animate**, **Save**, **Download**), then the **Prompt** with **Copy**, the buttons (**Use prompt**, **Make a video from this one**) and the details.
+  - A video made on the GPU now shows its **prompt** and how it was made (model, aspect ratio, resolution, quality, seed), and **Use prompt** opens the video window with its prompt and options (not its seed, so the video comes out new), as a picture's does. One sent from the computer says so, as an imported picture does.
+  - The details start with the same rows as a picture's: **Type**, **Size**, **Created** and **File**.
+  - The video is as large as a picture, in the same place, and its controls float on one line in the space under it, where a picture has **Animate** and its size, instead of a strip across the bottom. On a narrow screen the bar to drag gets a line of its own; on a phone or an upright tablet the controls stay right under the video, as before.
+- **The details of a picture say how large its file is**, as a video's do: **File: PNG · 2.4 MB**. Sizes are now in KB, MB or GB, whichever suits them, for pictures, for videos and in what **Convert to JPEG** says.
+
+### Stories and Visual Novel
+
+- **On a tablet held upright, a story's text goes across the whole screen**, and the contents and the writer sit side by side under it, as on a picture's page on an upright tablet. With three columns side by side, the text was a narrow strip and **Full screen** was past its edge, out of view. A story with nothing written yet gives the writer the room the text doesn't use. Phones keep their tabs, and computers and tablets lying down keep the three columns.
+- **A chapter's buttons stay in view in a narrow column** (a small window, or a tablet lying down): when their names don't fit, **Illustrate**, **Edit** and **Full screen** show as icons, as on a phone, instead of going past the edge of the text.
+
+### Users
+
+- **Edit a user**, with the pencil on each row of **Settings › Users**: the name, the **Administrator** role and, for a user who allows it, a **new password**. The role and the password ask for your own password. An administrator can also revoke another user's MCP access, and the **New user** form can make the new user an administrator right away.
+- **More than one administrator.** Changing who is an administrator changes nothing in anyone's pictures, stories, keys or MCP access. To hand the installation to a new general administrator: create it with **Administrator** on, sign in with it and take the role away from the old one. There is always at least one administrator: the last one can't give up the role or be deleted, and an administrator can give up their own role while another remains.
+- **Password recovery by an administrator**, in **Settings › Name and password**, on for every user until they turn it off. An administrator gives a forgotten password a new one with nothing lost: the same library opens, the user's other sessions end and their MCP access keeps working. In exchange, an administrator can then open that user's library; a user who turns it off can only be opened with their own password, as before. After the update, each user is ready once they sign in or use MCP, and an administrator's first request makes the recovery key. When an administrator gives up the role or is deleted, the recovery key changes.
+- What the first user wrote about themselves as a reader (or the example they start with) stays with them when the administrator role passes to someone else.
+
+### Audio
+
+- **A new Audio section**, next to Images, Stories and Visual Novel: voices and songs made on the GPU (the same Colab notebook as the videos and the GPU pictures), and sounds imported from the computer or recorded with the microphone. On a computer the sections are tabs at the top; on a phone they are a drop-down.
+- **Voices**, with five models to choose from, each with its pros and cons, the GPU it needs, its download size and its license: Higgs Audio v3 (the most expressive, emotions and sounds marked in the text), VoxCPM2 (clones the voice and the way of speaking, runs on a T4), Qwen3-TTS (ready voices directed in plain words), Fish Audio Drama 3 (the best rated, needs an A100 80 GB or a G4) and ZONOS3-Mini (emotion and whisper by dose, ready Brazilian Portuguese voices). A voice can be one of the model's own, described in words, or cloned from a recording, only with the confirmation that the voice is yours or that its owner allowed it.
+- **Music**, with four models: ACE-Step 1.5 (fast, with or without vocals, tempo, key, remix), YuE2 (the best vocals, sings the melody of a track in a new style), MiniMax Music 3 (polished vocals and arrangement) and Stable Audio 3 (instrumentals, single instruments and sound effects). The lyrics are written once, with the parts as tags (`[Verse]`, `[Chorus - powerful]`), and the style, vocals, arrangement, tempo, key and meter apart; the server puts them in the form each model reads (tags and parameters for ACE-Step, a clean list for YuE2, the three-part caption for MiniMax, one prompt with its TrackType for Stable Audio). **See what goes to the model** shows it before making the track, and the details keep it.
+- **The helper** (Claude, GPT or Gemini, with the account's keys) writes or revises the lyrics and the style for the chosen model, or prepares a voice's text with the marks that model reads.
+- **Versions as a tree** (a new version, a remix, a new style, an edit) and **music albums**, with a **cover** or a **poster** for a track or an album made with the image generator from its title, style and lyrics. Until one is chosen, a new track's cover is a picture of its wave.
+- **Reuse and edit**: use the lyrics of a song in a new one, say the same text in another voice, clone a voice of the library, make a song again after changing its lyrics, and the **sound editor**: keep or cut out a stretch, fades and volume, saved as a new version.
+- **Settings › GPU** and the notebook: videos and pictures still need an A100 or a G4, but voices and music also run on a **T4 or an L4**, which Colab gives more easily. On those the notebook makes the voices and songs whose model fits, and the rest waits in line for a larger GPU.
+
+### 3D
+
+- **Make 3D**, a new button under a picture in the viewer (next to **Animate**): the picture becomes a 3D model made on the GPU, in the same Colab notebook as the videos, the GPU pictures and the Audio section. It works best with one whole object or character, centered, on a plain background, which the GPU removes. To make one from text, generate such a picture first.
+- **Four open models**, each shown with what it is best at, its pros and cons, the smallest GPU it runs on, its download size and its license:
+  - **Pixal3D** (Tencent ARC, MIT): a mesh, the most faithful to the picture. It can also take extra views of the same object (left, back, right; a turnaround sheet cut into views works) for a better back side. Needs an A100 or a G4.
+  - **TRELLIS.2** (Microsoft, MIT): a clean, solid mesh with good materials, and it invents a plausible back side. Needs an A100 or a G4.
+  - **Idol** (Sperid Labs, Apache 2.0) and **TripoSplat** (VAST, MIT): gaussian splats, which look the most like the picture (hair, fur, fabric) and run on a **T4 or an L4** in about a minute. Idol is sharper on drawn characters, TripoSplat on photographed objects.
+  - The meshes come as a **GLB with PBR textures** (for Blender, games, printing and AR); the splats as an **SPZ**. **Standard** quality makes a lighter file that opens well on a phone; **Maximum** (meshes) or **Dense** (splats) is the official template's full detail, with a heavier file.
+- **The 3D viewer** opens a model from the library: drag to turn it, the wheel or two fingers to zoom, the right button or two fingers to move it. **Front view**, **Stand up** (a quarter turn for a model lying down, kept), **Turn** (it spins by itself), **Save view** (what the viewer shows becomes a picture of the library with a transparent background, ready to edit, animate or use as a reference), **Use as cover**, **Download** (the GLB or SPZ), **Make again** (the same picture with another model, quality or seed) and **Details** (the model, quality, file size, faces or gaussians, the pictures it was made from and the views saved from it). The first time a model opens, the viewer draws its cover for the library.
+- **In the library**, 3D models have a **3D** filter and a **3D** mark on their tile, and can be favorited, put in albums and moved to the trash like pictures. **Requests** shows each model's progress on the GPU (cutting out the object, shaping the model, baking the textures, saving the file) and the details of a request can make it again.
+- The viewer uses [three.js](https://threejs.org) and [Spark](https://sparkjs.dev) (both MIT), bundled in `assets/vendor/` and loaded only when a 3D model opens. For them the Content-Security-Policy now also allows WebAssembly (`'wasm-unsafe-eval'`), workers from `blob:` addresses and reading `blob:` addresses the page itself made; scripts still come only from the site.
+
+### MCP
+
+- The Audio section over MCP, with the same rules as the page: `list_audio_models`, `make_voice`, `make_music`, `improve_audio_prompt`, `edit_audio`, `import_audio`, `list_audio`, `get_audio` (a download link), `update_audio`, `make_audio_cover` and `set_audio_cover`, and music albums with `create_album` (`music: true`) and `update_album`. The lyrics and the description go to each model in its own form, as from the page.
+- 3D over MCP: `list_3d_models` (what each model makes, its pros and cons, GPU and license, and whether the GPU is on), `make_3d` (a picture of the library, with Pixal3D's extra views if wanted) and `get_3d` (the model's details, its cover and a download link). `list_images` takes `kind: 3d`, and `check_requests` follows the 3D requests like the other GPU ones.
+
+### GPU notebook
+
+- Worker 1.4: 3D models in ComfyUI from its official templates (Pixal3D, TRELLIS.2, Idol, TripoSplat), with the progress of each step, a check of the GPU (meshes need an A100 or a G4, splats run on a T4 or an L4) and advice when a model runs out of memory. The 3D models download 3.6 GB (splats) to 9 GB (meshes) the first time in a session, 5 GB more for Pixal3D's extra views. Like the audio models, they have not run on a real GPU yet.
+- Worker 1.3: voices and music (music in ComfyUI from its official templates, voices each in an environment of its own, all on 127.0.0.1 inside the runtime), the sound editor with ffmpeg, and a check of each model against the GPU it got. These models have not run on a real GPU yet.
+
 ## [1.7.0] - 2026-11-26
 
 ### Pictures on the GPU

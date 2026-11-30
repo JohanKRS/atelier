@@ -109,7 +109,10 @@ final class Auth
     public function isUnlocked(): bool { try { $this->key(false); return true; } catch (\Throwable) { return false; } }
     /** The signed-in account. Call key() first. */
     public function user(): array { if ($this->user===null) throw new HttpError(401,t('Unlock your studio.')); return $this->user; }
-    public function requireAdmin(?string $message=null): void { if (!$this->user()['admin']) throw new HttpError(403,$message??t('Only the administrator can manage users.')); }
+    /** Makes what password recovery needs for the signed-in account, when something is missing (Users::prepare). Never blocks the request. */
+    public function prepare(string $key): void
+    { try { $this->user=$this->users->prepare($this->user(),$key); } catch (\Throwable $e) { logFailure($e); } }
+    public function requireAdmin(?string $message=null): void { if (!$this->user()['admin']) throw new HttpError(403,$message??t('Only an administrator can manage users.')); }
 
     public function logout(): void
     {

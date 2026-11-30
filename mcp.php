@@ -2,7 +2,7 @@
 declare(strict_types=1);
 // Remote MCP endpoint (Streamable HTTP). Authenticated by a per-account token, never by cookies:
 //   POST mcp.php                      Authorization: Bearer <token>   (or mcp.php?token=<token> for clients without headers)
-//   GET  mcp.php?file=<link>          full image (or video, in byte ranges) from a download link returned by a tool
+//   GET  mcp.php?file=<link>          full image (or video or sound, in byte ranges) from a download link returned by a tool
 require __DIR__.'/app/bootstrap.php';
 use Studio\{Vault,Users,Jobs,Mcp,HttpError};
 // MCP clients are models: they get the app's own words, in English, whatever the browser says.
@@ -24,9 +24,10 @@ try {
 
     if ($method==='GET' && isset($_GET['file'])) {
         [$item,$linkKey]=$vault->linkKey((string)$_GET['file']);
-        if (($item['kind']??'image')==='video') {
-            // A video in byte ranges, as the app's player asks for them (index.php?action=video): only the chunks asked for are decrypted.
-            $item=$vault->video((string)$item['id'],$linkKey); $size=(int)$item['size'];
+        if (in_array($item['kind']??'image',['video','audio','3d'],true)) {
+            // A video, a track or a 3D model in byte ranges, as the app's player asks for them (index.php?action=video): only the chunks asked for are decrypted.
+            $audio=($item['kind']??'')==='audio'; $model=($item['kind']??'')==='3d';
+            $item=$audio ? $vault->audio((string)$item['id'],$linkKey) : ($model ? $vault->model3d((string)$item['id'],$linkKey) : $vault->video((string)$item['id'],$linkKey)); $size=(int)$item['size'];
             try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$size); }
             catch (HttpError) { sodium_memzero($linkKey); http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
             @ini_set('zlib.output_compression','0');
@@ -35,7 +36,7 @@ try {
             http_response_code($partial?206:200);
             header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
             if ($partial) header("Content-Range: bytes $first-$last/$size");
-            header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($item['mime']==='video/webm'?'webm':'mp4').'"');
+            header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($audio ? Studio\Audio::extension((string)$item['mime']) : ($model ? (string)$item['format'] : ($item['mime']==='video/webm'?'webm':'mp4'))).'"');
             try { $vault->streamVideo($item,$first,$last,$linkKey,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
             catch (Throwable $e) { Studio\logFailure($e); }
             finally { sodium_memzero($linkKey); }
@@ -62,6 +63,8 @@ try {
     }
     [$user,$key]=$resolved;
     $vault->useOwner($user['id']);
+    // An account used only through MCP gets what password recovery needs too (Users::prepare).
+    try { $user=$users->prepare($user,$key); } catch (\Throwable $e) { Studio\logFailure($e); }
     Studio\Catalog::use($vault->modelLists($key));
     // Origin is not checked: authentication is a bearer token that a browser never sends on its own, and there are
     // no cookies or CORS headers here, so another site can neither call nor read this endpoint.

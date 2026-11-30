@@ -587,6 +587,8 @@ try{
   rejects(fn()=>$vault->importImage($bytes,'x',$workKey,['video_id'=>$upload,'frame'=>'3','time'=>0.25]),'frame positions are validated');
   $vault->mark($upload,'trash');$trashedLink=$vault->detail($frame['id'],$workKey)['source']['video_id'];$vault->mark($upload,'restore');
   check($trashedLink===null&&$vault->detail($frame['id'],$workKey)['source']['video_id']===$upload,'a frame links back to its video only while the video is in the library');
+  $frameDetail=$vault->detail($frame['id'],$workKey);$videoDetail=$vault->detail($upload,$workKey);
+  check($frameDetail['bytes']===strlen($vault->bytes($frame['id'],'full',$workKey))&&!isset($videoDetail['bytes'])&&$videoDetail['size']===$length,'a picture\'s details say how large its file is; a video keeps its own size');
   rejects(fn()=>$vault->still($upload,$workKey),'a video is not edited directly');
   rejects(fn()=>$jobs->create(['id'=>bin2hex(random_bytes(16)),'prompt'=>'Edit the video','parent_id'=>$upload,'options'=>[]],$workKey),'a video cannot be the source of an edit');
   rejects(fn()=>$jobs->create(['id'=>bin2hex(random_bytes(16)),'prompt'=>'Use the video','references'=>[['id'=>$upload]],'options'=>[]],$workKey),'a video cannot be a reference');

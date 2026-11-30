@@ -69,8 +69,11 @@ final class Gpu
         ];
     }
 
-    /** Every model the worker may say it runs: the video ones and the image ones. */
-    public static function workerEngines(): array { return array_merge(array_keys(self::engines()), array_keys(self::imageEngines())); }
+    /**
+     * Every model the worker may say it runs: the video ones, the image ones, the voice and music ones (Audio), and edit,
+     * the cuts, fades and volume of a track made with ffmpeg (Jobs::createAudioEdit).
+     */
+    public static function workerEngines(): array { return array_merge(array_keys(self::engines()), array_keys(self::imageEngines()), array_keys(Audio::engines()), ['edit'], array_keys(Model3d::engines())); }
 
     public static function defaultEngine(): string { return array_key_first(self::engines()); }
 
@@ -222,7 +225,7 @@ final class Gpu
             'worker'=>$worker, 'last'=>$last, 'idle_minutes'=>$idle, 'idle_choices'=>self::IDLE_CHOICES,
             'pictures'=>$this->pictureFormat() + ['range'=>self::JPEG_QUALITY], 'queued'=>(int)($counts['queued'] ?? 0),
             'running'=>(int)($counts['running'] ?? 0) + (int)($counts['cancelling'] ?? 0), 'notebook'=>(string)($this->config['video_notebook'] ?? self::NOTEBOOK),
-            'engines'=>self::engines(), 'image_engines'=>self::imageEngines(), 'now'=>$now];
+            'engines'=>self::engines(), 'image_engines'=>self::imageEngines(), 'audio_engines'=>Audio::shown()['engines'], 'model3d_engines'=>Model3d::shown()['engines'], 'now'=>$now];
     }
 
     /**

@@ -1,7 +1,7 @@
 import './i18n-setup.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, pieces, mp4Timing } from '../assets/video.js';
+import { snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, fileSize, pieces, mp4Timing } from '../assets/video.js';
 
 // The fixture: 2 s of synthetic VP9 video at 12 frames per second, in MP4 and in WebM.
 const mp4 = await readFile(new URL('./fixtures/frames.mp4', import.meta.url));
@@ -47,6 +47,12 @@ assert.equal(timecode(10.4), '0:10.400');
 assert.equal(timecode(3723.4567), '1:02:03.457');
 assert.equal(megabytes(5 * 1048576), '5 MB');
 assert.equal(megabytes(1.25 * 1048576), '1,3 MB');
+// The size of a file in the unit that suits it, as the details of images and videos say it.
+assert.equal(fileSize(200), '1 KB');
+assert.equal(fileSize(667817), '652 KB');
+assert.equal(fileSize(2.4 * 1048576), '2,4 MB');
+assert.equal(fileSize(312 * 1048576), '312 MB');
+assert.equal(fileSize(1.25 * 1073741824), '1,3 GB');
 assert.deepEqual(pieces(10, 4), [[0, 4], [4, 4], [8, 2]]);
 assert.deepEqual(pieces(8, 4), [[0, 4], [4, 4]]);
 console.log('video helpers ok');

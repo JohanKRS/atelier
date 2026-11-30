@@ -9,28 +9,48 @@ export function aspectRatio(aspect) {
   return w > 0 && h > 0 ? w / h : 16 / 9;
 }
 
-/** What a GPU request in the feed (a video or a picture) is doing, from its phase and the steps the worker reported. */
+/** What a GPU request in the feed (a video, a picture, a sound or a 3D model) is doing, from its phase and the steps the worker reported. */
 export function videoPhase(job, worker) {
   if (job.status === 'cancelling') return t('Cancelling…');
   if (job.status === 'queued') return worker ? t('Waiting its turn on the GPU') : t('Waiting for the GPU to turn on');
-  const picture = job.kind === 'image';
+  if (job.kind === '3d') return modelPhase(job);
+  const picture = job.kind === 'image', sound = job.kind === 'audio';
   const p = job.progress || {}, steps = p.total > 0 ? { done: number(p.done || 0), total: number(p.total) } : null;
   switch (job.phase) {
     case 'claimed': return t('Starting on the GPU');
     case 'download': return steps && p.total > 1 ? t('Downloading the model: {done} of {total} MB', steps) : t('Downloading the model');
-    case 'preparing': return picture ? t('Preparing the pictures') : t('Preparing the videos');
-    case 'planning': return t('Planning the prompt (MiniMax\'s expander)');
+    case 'preparing': return sound ? t('Preparing the tracks') : picture ? t('Preparing the pictures') : t('Preparing the videos');
+    // YuE2 plans the melody and chords of a song before singing it.
+    case 'planning': return sound ? t('Planning the melody and the chords') : t('Planning the prompt (MiniMax\'s expander)');
     case 'loading': return t('Loading the model');
-    case 'encoding': return picture ? t('Reading the prompt and the pictures') : t('Reading the prompt');
+    case 'encoding': return sound ? (job.options?.mode === 'voice' ? t('Reading the text') : t('Reading the lyrics and the style')) : picture ? t('Reading the prompt and the pictures') : t('Reading the prompt');
     case 'generating': {
-      if (!steps) return picture ? t('Generating the picture') : t('Generating the video');
+      if (!steps) return sound ? (job.options?.engine === 'edit' ? t('Editing the sound') : t('Generating the sound')) : picture ? t('Generating the picture') : t('Generating the video');
       const left = p.eta > 0 ? t('about {time} left', { time: p.eta >= 90 ? t('{n} min', { n: number(Math.round(p.eta / 60)) }) : t('{n} s', { n: number(p.eta) }) }) : '';
       return [t('Generating: step {done} of {total}', steps), left].filter(Boolean).join(' · ');
     }
-    case 'decoding': return picture ? t('Decoding the picture') : t('Decoding the picture and the sound');
-    case 'saving': case 'finishing': return picture ? t('Finishing the picture') : t('Saving the video');
+    case 'decoding': return sound ? t('Decoding the sound') : picture ? t('Decoding the picture') : t('Decoding the picture and the sound');
+    case 'saving': case 'finishing': return sound ? t('Saving the sound') : picture ? t('Finishing the picture') : t('Saving the video');
     case 'uploading': return p.total > 1 ? t('Sending to the library: {percent}%', { percent: number(Math.floor(100 * (p.done || 0) / p.total)) }) : t('Sending to the library');
-    default: return picture ? t('Making the picture') : t('Making the video');
+    default: return sound ? t('Making the sound') : picture ? t('Making the picture') : t('Making the video');
+  }
+}
+
+/** The same for a 3D model: the picture cut out, read, sampled in passes (shape, then texture), decoded, then textures baked. */
+function modelPhase(job) {
+  const p = job.progress || {}, steps = p.total > 0 ? { done: number(p.done || 0), total: number(p.total) } : null;
+  switch (job.phase) {
+    case 'claimed': return t('Starting on the GPU');
+    case 'download': return steps && p.total > 1 ? t('Downloading the model: {done} of {total} MB', steps) : t('Downloading the model');
+    case 'preparing': return t('Cutting out the object');
+    case 'loading': return t('Loading the model');
+    case 'encoding': return t('Reading the picture');
+    case 'generating': return steps ? t('Shaping the model: step {done} of {total}', steps) : t('Shaping the model');
+    case 'decoding': return t('Building the shape');
+    case 'texturing': return t('Baking the textures');
+    case 'saving': case 'finishing': return t('Saving the 3D file');
+    case 'uploading': return p.total > 1 ? t('Sending to the library: {percent}%', { percent: number(Math.floor(100 * (p.done || 0) / p.total)) }) : t('Sending to the library');
+    default: return t('Making the 3D model');
   }
 }
 
@@ -49,7 +69,7 @@ export function createGpu(ctx) {
     if (!w) return '';
     if (w.phase === 'download') return w.progress?.total ? t('Downloading the model: {done} of {total} GB', { done: number(Math.round((w.progress.done || 0) / 102.4) / 10), total: number(Math.round(w.progress.total / 102.4) / 10) }) : t('Downloading the model');
     if (w.phase === 'setup') return t('Getting ready: {message}', { message: w.message || '…' });
-    if (w.phase === 'busy') return w.making === 'picture' ? t('Making a picture') : t('Making a video');
+    if (w.phase === 'busy') return w.making === 'picture' ? t('Making a picture') : w.making === 'sound' ? t('Making a sound') : w.making === '3d' ? t('Making a 3D model') : t('Making a video');
     return t('Ready for requests');
   }
   function gpuName(w) { return [w.gpu, w.vram ? `${number(Math.round(w.vram / 1024))} GB` : ''].filter(Boolean).join(' · '); }
@@ -57,11 +77,17 @@ export function createGpu(ctx) {
   function summary() {
     const w = worker(), s = gpu.status;
     if (!s) return { on: false, text: t('Checking the GPU…') };
-    // The last notebook stopped at once because Colab gave it a smaller GPU than the A100 or G4 the models need.
-    if (!w && s.last?.why === 'gpu') return { on: false, wrong: true, text: t('The notebook turned itself off: Colab gave it a GPU too small for the models{gpu}. In Colab choose Runtime › Change runtime type › A100 or G4 and run it again; if it keeps giving another GPU, those are busy, so try the other one or again later.', { gpu: gpuName(s.last) ? ` (${gpuName(s.last)})` : '' }) };
+    // The last notebook stopped at once because Colab gave it a smaller GPU than its models need: an A100 or G4 for videos
+    // and pictures, a T4 or L4 for voices and music.
+    if (!w && s.last?.why === 'gpu') return { on: false, wrong: true, text: t('The notebook turned itself off: Colab gave it a GPU too small for the models{gpu}. Videos, pictures and 3D meshes need an A100 or G4; voices, music and 3D splats run on a T4 or L4 too. In Colab choose Runtime › Change runtime type and run it again; if it keeps giving another GPU, those are busy, so try another one or again later.', { gpu: gpuName(s.last) ? ` (${gpuName(s.last)})` : '' }) };
     if (!w) return { on: false, text: s.token ? t('The GPU is off. Requests wait until you turn it on in Colab.') : t('The GPU is not set up yet. Open Settings › GPU.') };
     const off = w.phase === 'ready' && w.off_at ? t('turns off at {time} without requests', { time: new Date(w.off_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }) : '';
-    return { on: true, text: [gpuName(w), phaseLine(w), w.stopping ? t('turning off') : off].filter(Boolean).join(' · ') };
+    // A T4 or L4 makes the voices and the songs that fit it; the videos and pictures wait for an A100 or G4.
+    // A worker with the 3D models (1.4) also makes the splats there; the meshes wait with the videos and pictures.
+    const small = Array.isArray(w.engines) && w.engines.some(e => e !== 'edit') && !w.engines.includes('h3') && !w.engines.includes('h3-image');
+    const only = !small ? '' : w.engines.some(e => e === 'idol' || e === 'triposplat')
+      ? t('voices, music and 3D splats only: videos, pictures and 3D meshes wait for an A100 or G4') : t('voices and music only: videos and pictures wait for an A100 or G4');
+    return { on: true, text: [gpuName(w), phaseLine(w), only, w.stopping ? t('turning off') : off].filter(Boolean).join(' · ') };
   }
 
   /** Asks the server how the GPU is. A call while another one is on its way waits for that one's answer. */
@@ -89,7 +115,7 @@ export function createGpu(ctx) {
     const chip = $('#gpu-chip');
     chip.hidden = !w && !activeJobs().some(j => j.runner === 'gpu');
     chip.classList.toggle('on', !!w); chip.classList.toggle('busy', w?.phase === 'busy' || w?.phase === 'download' || w?.phase === 'setup');
-    $('#gpu-chip-text').textContent = !w ? t('off') : w.phase === 'busy' ? (w.making === 'picture' ? t('making a picture') : t('making a video')) : w.phase === 'ready' ? t('on') : t('getting ready');
+    $('#gpu-chip-text').textContent = !w ? t('off') : w.phase === 'busy' ? (w.making === 'picture' ? t('making a picture') : w.making === 'sound' ? t('making a sound') : w.making === '3d' ? t('making a 3D model') : t('making a video')) : w.phase === 'ready' ? t('on') : t('getting ready');
     chip.title = s.text;
     if (dialog.open) renderDialogGpu();
     if (!$('#settings-gpu').hidden) renderPane();

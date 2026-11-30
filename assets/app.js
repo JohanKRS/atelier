@@ -2,9 +2,9 @@ import { t, language, locale, number } from './i18n.js';
 // The other modules load with this file's version, so a new upload never mixes old and new code behind a cache.
 const assetVersion = new URL(import.meta.url).search;
 const [{ snap16, frameKind, keptArea, validateFrame, frameTooLarge, resizeFrame, panFrame, sizeFrame, centerFrame, ratioFrame, aroundFrame, resizeCrop, resizeLocked, lockedSize, holdCrop, frameView, API_LIMITS, GPU_LIMITS }, { versionNumbers, buildTree, branches, forkDepth, validSize, editSize, aspectOf, upscaleSizes },
-  { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, COMMON_RATES },
-  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }] =
-  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu'].map(name => import(`./${name}.js${assetVersion}`)));
+  { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, fileSize, COMMON_RATES },
+  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }, { createAudio }, { createModel3d }] =
+  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu', 'audio', 'model3d'].map(name => import(`./${name}.js${assetVersion}`)));
 
 // ---------------------------------------------------------------------------
 // DOM helpers and icons
@@ -33,6 +33,7 @@ const ICONS = {
   redo: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.5H15"/>',
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
   imagePlus: '<path d="M20 11.5V17a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17V7a2.5 2.5 0 0 1 2.5-2.5H12"/><path d="m4.5 16.5 4-4a1.6 1.6 0 0 1 2.2 0l5.3 5.3"/><circle cx="9" cy="9" r="1.4"/><path d="M18 3.5v5M15.5 6h5"/>',
+  cube: '<path d="M12 3.6 19.4 7.8v8.4L12 20.4l-7.4-4.2V7.8z"/><path d="M4.8 7.9 12 12l7.2-4.1M12 12v8.2"/>',
   image: '<rect x="4" y="4.5" width="16" height="15" rx="2.5"/><circle cx="9.2" cy="9.7" r="1.6"/><path d="m4.5 17.5 4.2-4.2a1.6 1.6 0 0 1 2.2 0l1.6 1.6 2.7-2.7a1.6 1.6 0 0 1 2.2 0l2.6 2.6"/>',
   branch: '<circle cx="7" cy="5.5" r="2"/><circle cx="7" cy="18.5" r="2"/><circle cx="17" cy="8.5" r="2"/><path d="M7 7.5v9M17 10.5c0 3.6-3 4.6-8.4 6.6"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
@@ -79,6 +80,7 @@ const ICONS = {
   feather: '<path d="M19.5 4.5c-6 0-11 4.5-11 11v4"/><path d="M8.5 15.5h5.5c3.2 0 5.5-4.6 5.5-11"/><path d="M4.5 19.5l4-4"/>',
   send: '<path d="M4.5 12 19.5 4.5 15 19.5l-3.2-6.3z"/><path d="m11.8 13.2 7.7-8.7"/>',
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
+  mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
   music: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>',
   eye: '<path d="M2.8 12s3.4-6.5 9.2-6.5 9.2 6.5 9.2 6.5-3.4 6.5-9.2 6.5S2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/>',
   dialogue: '<path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5v-3.5h-.5a2 2 0 0 1-2-2z"/><path d="M8.5 9h7M8.5 12.2h4.5"/>',
@@ -137,7 +139,7 @@ const PRESETS = [
   { id: 'max', label: t('Maximum'), quality: 'max', complexity: 'high', thinking: 'high' },
 ];
 const PLANNING_SKIPPED = { refused: t('refused by GPT-6 Sol, made with the prompt as written'), incomplete: t('not finished, made with the prompt as written'), failed: t('failed, made with the prompt as written') };
-const OPERATION = { generate: 'Original', import: t('Imported'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), clean: t('Cleanup'), crop: t('Crop'), frame: t('Video frame'), video: t('Video') };
+const OPERATION = { generate: 'Original', import: t('Imported'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), clean: t('Cleanup'), crop: t('Crop'), frame: t('Video frame'), video: t('Video'), view: t('3D view'), '3d': t('3D model') };
 const EXPAND_PROMPT = 'Expand the image by filling only the transparent areas outside the original image. Preserve the elements, framing, details and colors of the original region. Continue the scene, lighting, perspective and textures naturally, with no borders, seams or repeated objects.';
 // A marked area sent with nothing written: the area is made again as a correct version of itself. Names no kind of image.
 const INPAINT_PROMPT = `Redo only the area marked by the mask, and nothing else. Generate that area again as a clean, correct and natural version of what it shows: the same subject and elements, in the same place, pose and size, fixed wherever they are malformed, distorted, garbled, smudged or damaged (for example hands and fingers, faces, eyes, teeth, lettering, warped objects, broken textures, seams and artifacts). It must blend seamlessly with the rest of the picture: the same style, light, colors, perspective, focus and texture, with no visible border. Do not add new objects, do not remove what the area shows and do not change its meaning. Everything outside the marked area stays exactly as it is.`;
@@ -284,7 +286,7 @@ const gpuUi = createGpu({ api, h, icon, toast, confirmAction, trackJob: job => {
   pickImages: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
   pickVideos: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false, kind: 'video' }),
   keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }), formatUsd,
-  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) updateGpuFormatNote(); },
+  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) { updateGpuFormatNote(); audioUi.changed(); model3dUi.changed(); } },
   // The account's LoRAs changed (Settings › GPU): the pickers of the composer and the edit panel follow.
   lorasChanged: () => { if (state.unlocked) renderLoraFields(); } });
 
@@ -314,6 +316,36 @@ const stories = createStories({ api, h, icon, toast, confirmAction, imageUrl, op
   },
   // The story open changed, or its writer: the balances at the top follow it. A step of the writer was paid: they come again.
   inView: () => renderBalanceChips(), spent: () => refreshBalance() });
+// The Audio section (audio.js): voices and songs made on the GPU, music albums, covers from the image generator.
+const audioUi = createAudio({ api, h, icon, toast, confirmAction, newId, $, imageUrl, plural, dateTime, askName, gpu: gpuUi, formatUsd,
+  jobs: () => [...state.jobs.values()], trackJob: job => { trackJob(job); schedulePoll(1500); }, forgetJob: id => { state.jobs.delete(id); scheduleRender(); updateActivity(); },
+  startJobs: created => startJobs(created), openJobDetails: (id, job) => openJobDetails(id, job), showSettings: pane => showSettings(pane), showSection: () => { if (state.section !== 'audio') setSection('audio'); },
+  openMenu, menuItem, menuTitle: text => menuTitle(text), menuSeparator: () => menuSeparator(), fill: fillSelect, prefs: () => state.prefs, savePrefs,
+  keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }),
+  // A cover or poster: the image models and qualities of the composer, the one it has chosen, and the price of a picture.
+  imageModels: () => modelEntries(), qualities: model => qualities(model), composerModel: () => ({ model: $('#model').value, quality: $('#quality').value }),
+  needsKey: model => needsKey(model),
+  price: ({ model, quality, size, n }) => { const cost = estimate({ model, quality, size, previews: 0 }); return cost?.perImage ? t('About {cost} for {n}.', { cost: formatUsd(cost.perImage * n), n: plural(n, t('{n} picture'), t('{n} pictures')) }) : ''; },
+  pickImages: (list, max, done, title) => openPicker({ textarea: '#prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
+  uploadBlob: blob => uploadBlob(blob), maxBytes: () => state.maxVideoBytes });
+// 3D models (model3d.js): the window that makes one from a picture on the GPU, and the viewer (three.js and Spark).
+const model3dUi = createModel3d({ api, h, icon, toast, newId, imageUrl, dateTime, gpu: gpuUi, version: assetVersion, prefs: () => state.prefs, savePrefs,
+  trackJob: job => { trackJob(job); schedulePoll(1500); }, showSettings: pane => showSettings(pane), changed: () => scheduleRender(),
+  pickImages: (list, max, done, title) => openPicker({ textarea: '#prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
+  // A picture shown from the 3D viewer takes its place (and its address); pushed: whether Back closes it.
+  openImage: (id, pushed) => { const opened = openViewer(id, { history: 'replace' }); viewer.pushed = pushed; return opened; },
+  refresh: () => refreshAfterJobs(), coverChanged: id => coverChanged(id) });
+/** A 3D model, from wherever: the image viewer, if open, gives it its place and its address. */
+function openModel3d(id) {
+  const from = viewerDialog.open, pushed = from && viewer.pushed;
+  if (from) { viewer.closeReason = 'pop'; viewerDialog.close(); }
+  model3dUi.open(id, { history: from ? 'replace' : 'push', pushed });
+}
+/** A new cover (a 3D model's view): the tiles that show it load it again. */
+function coverChanged(id) {
+  thumbCache.delete(id);
+  for (const key of [id, `trash:${id}`]) { const tile = tileCache.get(key); if (tile?.thumb?.getAttribute('src')) tile.thumb.src = `${imageUrl(id, true)}&v=${Date.now()}`; }
+}
 /**
  * The size a new picture of a story is made at (Writer::sizeFor): the usual one for its aspect ratio, or 1.5 or 2 times
  * it as Ampliar computes them. Models with fixed sizes always make the usual one.
@@ -346,7 +378,7 @@ async function init() {
     buildOptionLists(); stories.setWriters(data.writers || null); stories.setReaderPrefs(data.reader || null); stories.setStoryPrefs(data.story_prefs || null);
     $('#gate-title').textContent = data.initialized ? t('Sign in') : t('Initial setup');
     $('#gate-description').hidden = data.initialized;
-    $('#gate-description').textContent = t('Enter the installation code from config.php and create the first user, who will be the administrator. There is no password recovery: keep it safe.');
+    $('#gate-description').textContent = t('Enter the installation code from config.php and create the first user, who will be the administrator. Keep the password safe: until there is another administrator, nobody can give you a new one.');
     $('#install-fields').hidden = data.initialized; $('#confirm-wrap').hidden = data.initialized;
     $('#setup-hint').textContent = data.setup_ready ? '' : t('Set setup_token in config.php to at least 24 random characters.');
     $('#setup-hint').hidden = data.setup_ready;
@@ -393,6 +425,7 @@ async function enter() {
   const match = location.hash.match(/^#v\/([a-f0-9]{32})$/);
   if (match) openViewer(match[1], { history: 'none' });
   else if (writingHash(location.hash)) openStoriesAt(location.hash);
+  else if (location.hash === AUDIO_HASH) setSection('audio', { remember: false });
 }
 
 /**
@@ -412,7 +445,7 @@ async function checkExposure() {
 
 function lockUI() {
   state.generation++; state.unlocked = false;
-  stories.reset(); setSection('images', { remember: false });
+  stories.reset(); audioUi.reset(); setSection('images', { remember: false });
   for (const name of Object.keys(timers)) { clearTimeout(timers[name]); clearInterval(timers[name]); }
   $$('dialog[open]').forEach(d => { viewer.closeReason = 'lock'; d.close(); });
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
@@ -457,15 +490,23 @@ const STORIES_HASH = /^#historias(?:\/([a-f0-9]{32})(\/ler)?)?$/;
 const VN_HASH = /^#vn(?:\/([a-f0-9]{32}))?$/;
 const WRITING = { stories: { hash: STORIES_HASH, base: '#historias', kind: 'story' }, vn: { hash: VN_HASH, base: '#vn', kind: 'vn' } };
 const writingHash = hash => STORIES_HASH.test(hash) || VN_HASH.test(hash);
+const AUDIO_HASH = '#audio';
 function setSection(section, { remember = true } = {}) {
   const from = state.section;
   state.section = section;
   for (const b of $$('.section-switch button')) b.setAttribute('aria-pressed', String(b.dataset.section === section));
   $('.workspace').hidden = section !== 'images';
   document.body.dataset.section = section;
+  $('#section-select').value = section;
   const w = WRITING[section];
   if (w) stories.show(w.kind); else stories.hide();
-  if (remember && !location.hash.startsWith('#v/')) {
+  if (section === 'audio') audioUi.show(); else audioUi.hide();
+  // The Audio section has an address of its own (#audio), so a reload and the back button keep it.
+  if (remember && section === 'audio' && location.hash !== AUDIO_HASH && !location.hash.startsWith('#v/')) {
+    if (writingHash(location.hash)) history.replaceState(null, '', location.pathname + location.search + AUDIO_HASH);
+    else history.pushState({ atelier: 'audio', depth: 1 }, '', location.pathname + location.search + AUDIO_HASH);
+  } else if (remember && from === 'audio' && location.hash === AUDIO_HASH) history.replaceState(null, '', location.pathname + location.search);
+  if (remember && section !== 'audio' && !location.hash.startsWith('#v/')) {
     const base = location.pathname + location.search, inWriting = writingHash(location.hash);
     if (w && !w.hash.test(location.hash)) {
       // A story or project left open opens again, over the list. From the other writing section the entries pile on
@@ -480,13 +521,17 @@ function setSection(section, { remember = true } = {}) {
   if (section === 'images' && state.unlocked) scheduleRender();
   renderBalanceChips();
 }
-$$('.section-switch button').forEach(b => b.addEventListener('click', () => {
+function chooseSection(section) {
   // Back to the images from the stories: the entries the stories made are walked back, so the back button doesn't
   // lead into them again.
   const depth = history.state?.atelier ? Number(history.state.depth) || 0 : 0;
-  if (b.dataset.section === 'images' && WRITING[state.section] && depth > 0 && writingHash(location.hash)) { history.go(-depth); return; }
-  if (b.dataset.section !== state.section) setSection(b.dataset.section);
-}));
+  if (section === 'images' && WRITING[state.section] && depth > 0 && writingHash(location.hash)) { history.go(-depth); return; }
+  if (section === 'images' && state.section === 'audio' && history.state?.atelier === 'audio') { history.back(); return; }
+  if (section !== state.section) setSection(section);
+}
+$$('.section-switch button').forEach(b => b.addEventListener('click', () => chooseSection(b.dataset.section)));
+// On a phone the sections are a drop-down list.
+$('#section-select').addEventListener('change', e => chooseSection(e.target.value));
 /**
  * Opened at an address in the stories (a reload, a link): the entries a person would have walked through are put under
  * it, so going back leads to the list of stories and then to the images. A reload finds them already there.
@@ -1380,6 +1425,9 @@ const BILLING_URL = 'https://platform.openai.com/settings/organization/billing/o
 const NO_GEMINI_CREDIT = t('No credit at Gemini. Check the key\'s billing and limits in Google AI Studio to generate with Nano Banana again.');
 const GEMINI_BILLING_URL = 'https://aistudio.google.com/usage';
 async function onJobEnded(job) {
+  // A sound, or a cover of a track or album: the Audio section takes it.
+  if (job.kind === 'audio') { audioUi.jobEnded(job); updateActivity(); return; }
+  if (job.cover_for) audioUi.jobEnded(job);
   const related = viewer.lineage && job.parent_id && viewer.lineage.nodes.some(n => n.id === job.parent_id);
   if (job.status === 'completed' || job.image_ids?.length) {
     job.image_ids.forEach(id => fresh.add(id));
@@ -1486,6 +1534,12 @@ function reuseVideo(job) {
 function useJobPrompt(job) {
   closeViewer();
   if (job.kind === 'video') { reuseVideo(job); return; }
+  if (job.kind === '3d') { model3dUi.fromJob(job); return; }
+  // A sound's lyrics or text go back into the Audio section's window, with its model and options.
+  if (job.kind === 'audio') { if (state.section !== 'audio') setSection('audio'); const o = job.options || {};
+    audioUi.openComposer(o.mode === 'music' ? { mode: 'music', engine: o.engine, song: o.song, seconds: o.seconds, quality: o.quality, language: o.language }
+      : { mode: 'voice', engine: o.engine, text: o.text, voice: o.voice === 'clone' ? null : o.voice, preset: o.preset, design: o.design, direction: o.direction, emotion: o.emotion, delivery: o.delivery, speed: o.speed, language: o.language });
+    return; }
   if (state.section !== 'images') setSection('images');
   applyOptions(job.options); persistComposer();
   $('#prompt').value = job.prompt; autoGrow($('#prompt')); updateGenerateLabel();
@@ -1552,7 +1606,7 @@ const dayLabels = new Map();
 
 function scheduleRender() {
   if (timers.render) return;
-  timers.render = requestAnimationFrame(() => { timers.render = null; renderFeed(); updateActivity(); if ($('#viewer').open) renderVersions(); renderJobDetails(); watchFailures(); });
+  timers.render = requestAnimationFrame(() => { timers.render = null; renderFeed(); updateActivity(); if ($('#viewer').open) renderVersions(); renderJobDetails(); watchFailures(); if (state.section === 'audio') audioUi.changed(); });
 }
 
 const dayKey = d => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -1574,9 +1628,9 @@ function dayText(key, created) {
  * 4 imported, 8 video frame, 16 in a stack, 32 hidden. Versions: how many items its pile (versions or stack) has.
  */
 function rowItem([id, created, width, height, flags, versions, duration]) {
-  const video = !!(flags & 2);
-  const item = { id, created, width, height, favorite: !!(flags & 1), kind: video ? 'video' : 'image', versions, duration, stacked: !!(flags & 16), hidden: !!(flags & 32),
-    origin: video ? 'video' : flags & 4 ? 'imported' : 'generated', operation: flags & 8 ? 'frame' : video ? 'video' : flags & 4 ? 'import' : null,
+  const video = !!(flags & 2), model = !!(flags & 64);
+  const item = { id, created, width, height, favorite: !!(flags & 1), kind: video ? 'video' : model ? '3d' : 'image', versions, duration, stacked: !!(flags & 16), hidden: !!(flags & 32),
+    origin: video ? 'video' : model ? '3d' : flags & 4 ? 'imported' : 'generated', operation: flags & 8 ? 'frame' : video ? 'video' : model ? '3d' : flags & 4 ? 'import' : null,
     day: dayKey(new Date(created * 1000)), prompt: '', label: null };
   const caption = captions.get(id);
   return caption ? Object.assign(item, caption) : item;
@@ -1634,7 +1688,8 @@ function feedEntries() {
     for (const upload of [...state.uploads.values()].sort((a, b) => b.created - a.created)) { const tile = uploadTile(upload); if (tile) entries.push({ el: tile, group: pending }); }
   }
   // A request shows where its images go: in the library, or in the album that keeps them out of it (a story's).
-  const here = plain ? job => !job.apart : g.album && !g.trash && !g.favorites && !g.search ? job => job.album === g.album.id : null;
+  // A sound is made in the Audio section and shows there.
+  const here = plain ? job => !job.apart && job.kind !== 'audio' : g.album && !g.trash && !g.favorites && !g.search ? job => job.album === g.album.id && job.kind !== 'audio' : null;
   if (here && ['all', 'generated'].includes(g.origin)) {
     for (const job of [...state.jobs.values()].sort((a, b) => b.created - a.created)) if (here(job)) for (const tile of jobTiles(job)) entries.push({ el: tile, group: pending });
   }
@@ -1695,10 +1750,11 @@ function renderFeed() {
           : g.origin === 'hidden' ? [t('Nothing hidden'), t('Use “Hide” on an image, or on a selection of several items, to take it out of the library without deleting it. It stays only here, and the reference picker still shows it.')]
           : g.favorites ? [t('No favorites'), t('Use an image\'s star to keep it here.')]
             : g.origin === 'video' ? [t('No videos yet'), t('Import or drag in a video (MP4, MOV or WebM) to view it frame by frame and save frames as images.')]
+            : g.origin === '3d' ? [t('No 3D models yet'), t('Open a picture of one whole object or character and use “Make 3D”: your GPU on Colab turns it into a model to turn around, download or save views of.')]
               : g.origin === 'imported' ? [t('Nothing imported yet'), t('Import, drag in or paste (Ctrl+V) images from the computer.')]
                 : g.origin === 'generated' ? [t('No images generated yet'), t('Write a prompt on the side to generate.')]
                   : [t('No images yet'), t('Write a prompt on the side, or import, drag in or paste (Ctrl+V) an image to edit. Videos can be imported too.')];
-    $('#feed-empty').replaceChildren(icon(g.trash ? 'trash' : g.origin === 'hidden' ? 'eyeOff' : g.album ? 'album' : g.origin === 'video' ? 'video' : 'image'), h('strong', {}, content[0]), content[1] ? h('span', {}, content[1]) : '');
+    $('#feed-empty').replaceChildren(icon(g.trash ? 'trash' : g.origin === 'hidden' ? 'eyeOff' : g.album ? 'album' : g.origin === 'video' ? 'video' : g.origin === '3d' ? 'cube' : 'image'), h('strong', {}, content[0]), content[1] ? h('span', {}, content[1]) : '');
   }
   $('#gallery-count').textContent = !g.loaded ? '' : g.search ? plural(g.total, t('{n} result'), t('{n} results')) : g.trash ? (g.total ? t('{total} in the trash', { total: number(g.total) }) : '') : plural(g.total, t('{n} item'), t('{n} items'));
   renderTimeline();
@@ -1813,7 +1869,7 @@ function itemTile(item) {
 }
 function updateTile(tile) {
   const item = tile.item, text = displayText(item);
-  const name = snippet(text, 60) || (item.kind === 'video' ? t('video') : t('image'));
+  const name = snippet(text, 60) || (item.kind === 'video' ? t('video') : item.kind === '3d' ? t('3D model') : t('image'));
   $('.tile-open', tile).setAttribute('aria-label', t('Open {name}', { name }));
   $('.tile-check', tile).setAttribute('aria-label', t('Select {name}', { name }));
   const star = $('.tile-star', tile);
@@ -1821,18 +1877,20 @@ function updateTile(tile) {
   const badge = $('.tile-badge', tile);
   // Videos show their length; edited images, how many versions they have; a stack, how many items it holds.
   const stack = item.stacked && item.versions > 1;
-  const badgeKey = `${item.kind === 'video' ? `video:${item.duration}` : ''}:${item.versions}:${stack}`;
+  const badgeKey = `${item.kind === 'video' ? `video:${item.duration}` : item.kind}:${item.versions}:${stack}`;
   if (badge.dataset.versions !== badgeKey) {
     badge.dataset.versions = badgeKey;
     const part = (...children) => h('span', { class: 'badge-part' }, ...children);
     const parts = [], titles = [];
     if (stack) { parts.push(part(icon('stack'), String(item.versions))); titles.push(t('Stack of {versions} items', { versions: item.versions })); }
     if (item.kind === 'video') { parts.push(part(icon('play'), clock(item.duration))); titles.push(t('Video')); }
+    else if (item.kind === '3d') { parts.push(part(icon('cube'), '3D')); titles.push(t('3D model')); }
     else if (!stack && item.versions > 1) { parts.push(part(icon('branch'), String(item.versions))); titles.push(t('{versions} versions', { versions: item.versions })); }
     badge.replaceChildren(...parts);
     badge.title = titles.join(' · ');
   }
   tile.classList.toggle('video', item.kind === 'video');
+  tile.classList.toggle('model3d', item.kind === '3d');
 }
 function tileClick(tile, e) {
   if (drag.suppressClick) { drag.suppressClick = false; return; }
@@ -1892,6 +1950,7 @@ function parentAspect(job) {
 }
 /** The shape a request's tile takes: the image size it asks for, or a video's aspect (its first frame's when it has one). */
 function jobAspect(job) {
+  if (job.kind === '3d') return 1;
   if (job.kind === 'video') {
     // The shape of the video it comes from, else of its earliest pinned picture (as the worker takes it), else the one asked.
     const inputs = job.inputs || [], at = i => i.at === 'end' ? Infinity : Number(i.at || 0);
@@ -1953,6 +2012,7 @@ function renderJobTile(tile, job, index) {
       const status = h('div', { class: 'job-status' }, h('span', { class: 'spinner small' }), h('span', { class: 'phase' }),
         h('span', { class: 'job-time', 'data-elapsed': job.id }, clock(now() - job.created)), cancel);
       const kind = job.kind === 'video' ? h('span', { class: 'job-kind' }, job.parent_ids?.length ? thumbOf(job.parent_ids[0], 'parent') : icon('video'), t('Video'))
+        : job.kind === '3d' ? h('span', { class: 'job-kind' }, job.parent_ids?.length ? thumbOf(job.parent_ids[0], 'parent') : icon('cube'), t('3D model'))
         : job.parent_id ? h('span', { class: 'job-kind' }, thumbOf(job.parent_id, 'parent'), OPERATION[job.operation] || t('Edit')) : '';
       const footer = h('div', { class: 'job-footer' }, index === 0 ? h('p', { class: 'job-signal', 'data-signal': job.id, hidden: true }) : '', kind, h('p', { class: 'job-prompt', title: job.prompt }, snippet(job.label || job.prompt, 160)));
       body.append(status, footer);
@@ -1980,7 +2040,7 @@ function selectingIn(el) { const s = getSelection(); return !!s && !s.isCollapse
 // Request details: prompt, options and progress of a request, open while it runs (with or without previews)
 // ---------------------------------------------------------------------------
 const jobDialog = $('#job-dialog');
-const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video') };
+const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video'), audio: t('Sound'), '3d': t('3D model') };
 const JOB_ENDED = { completed: t('Ready', { ctx: 'image' }), failed: t('Failed'), uncertain: t('Interrupted'), cancelled: t('Cancelled') };
 /** `copy` opens the details of a request that may have left the screen already. */
 function openJobDetails(id, copy = null) {
@@ -2016,7 +2076,7 @@ function renderJobDetails() {
   if (!jobView.job) return;
   const job = state.jobs.get(jobView.job.id) || jobView.job; jobView.job = job;
   const latest = () => state.jobs.get(job.id) || jobView.job;
-  const op = job.kind === 'video' ? 'video' : JOB_TITLE[job.operation] ? job.operation : 'generate';
+  const op = job.kind === 'video' || job.kind === 'audio' || job.kind === '3d' ? job.kind : JOB_TITLE[job.operation] ? job.operation : 'generate';
   const o = job.options || {};
   const active = ACTIVE.has(job.status) && !job.launchError;
   const problem = !!job.launchError || ['failed', 'uncertain'].includes(job.status);
@@ -2039,8 +2099,8 @@ function renderJobDetails() {
   $('#job-error').hidden = !error; setText($('#job-error'), error);
 
   const typed = typedText(job);
-  setText($('#job-prompt-heading'), op === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : fixed ? JOB_TITLE[op] : 'Prompt');
-  setText($('#job-prompt'), fixed ? job.label || JOB_TITLE[op] : job.prompt);
+  setText($('#job-prompt-heading'), op === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : fixed ? JOB_TITLE[op] : op === '3d' ? t('Name') : 'Prompt');
+  setText($('#job-prompt'), fixed || op === '3d' ? job.label || JOB_TITLE[op] : job.prompt);
   $('#job-sent-wrap').hidden = !fixed; setText($('#job-sent'), fixed ? job.prompt : '');
   renderTyped('#job-typed-wrap', '#job-typed', typed);
   // A planned direction exists once the batch is planned; a fixed one is listed with the details instead.
@@ -2052,7 +2112,8 @@ function renderJobDetails() {
   visual.style.setProperty('--ar', Math.min(3, Math.max(1 / 3, jobAspect(job))).toFixed(4));
   // A video shows, until it is made, the picture it starts on or the video it comes from.
   const videoStart = op === 'video' ? (job.inputs || []).find(i => i.id && (i.role === 'source' || i.kind === 'image' && i.role === 'key' && i.at === 0)) : null;
-  const firstFrame = videoStart?.id || null;
+  // A 3D model shows the picture it is made from.
+  const firstFrame = videoStart?.id || (op === '3d' ? (job.inputs || []).find(i => i.role === 'front')?.id || job.parent_ids?.[0] : null) || null;
   const src = done ? imageUrl(job.image_ids[0], true) : job.previews ? previewUrl(job.id, job.previews) : job.parent_id ? imageUrl(job.parent_id, true) : firstFrame ? imageUrl(firstFrame, true) : null;
   if (src) setPreview(visual, src);
   else if (visual.dataset.preview) { delete visual.dataset.preview; $$('img.preview', visual).forEach(i => i.remove()); }
@@ -2061,7 +2122,7 @@ function renderJobDetails() {
   visual.classList.toggle('busy', active);
   $('.spinner', visual).hidden = !active || !!job.previews;
   const label = $('#job-visual-label');
-  label.hidden = !source; setText(label, op === 'edit' ? t('Edited image') : op === 'video' ? (videoStart?.role === 'source' ? t('Original video') : t('First frame')) : t('Source image'));
+  label.hidden = !source; setText(label, op === 'edit' ? t('Edited image') : op === 'video' ? (videoStart?.role === 'source' ? t('Original video') : t('First frame')) : op === '3d' ? t('The picture it is made from') : t('Source image'));
 
   // Gallery images used as references (the image being changed is the picture above).
   const refs = fixed ? [] : (job.parent_ids || []).filter(id => id !== job.parent_id && id !== firstFrame);
@@ -2072,6 +2133,10 @@ function renderJobDetails() {
   const extra = Math.max(0, (job.reference_count || 0) - (job.parent_id ? 1 : 0));
   if (op === 'video') {
     rebuild($('#job-details'), [o, job.made, job.created], () => videoRows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  } else if (op === 'audio') {
+    rebuild($('#job-details'), [o, job.made, job.created], () => audioUi.rows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  } else if (op === '3d') {
+    rebuild($('#job-details'), [o, job.made, job.created, job.roles], () => model3dUi.rows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   } else {
   const rows = [[t('Model'), model?.label || o.model || ''], [t('Quality'), [...QUALITY, ...QUALITY_EXTENDED].find(([v]) => v === o.quality)?.[1] || o.quality || '']];
   if (model?.complexity && o.complexity) rows.push([t('Complexity'), COMPLEXITY.find(([v]) => v === o.complexity)?.[1] || o.complexity]);
@@ -2089,8 +2154,11 @@ function renderJobDetails() {
   }
 
   const actions = [];
-  if (done) actions.push(['view', 'btn primary small', op === 'video' ? 'video' : 'image', op === 'video' ? t('View video') : t('View image'), () => { jobDialog.close(); openViewer(job.image_ids[0], { history: viewerDialog.open ? 'replace' : 'push' }); }]);
+  if (done && op === 'audio') actions.push(['view', 'btn primary small', 'music', t('Open the sound'), () => { jobDialog.close(); if (state.section !== 'audio') setSection('audio'); audioUi.openTrack(job.image_ids[0]); }]);
+  else if (done && op === '3d') actions.push(['view', 'btn primary small', 'cube', t('Open the 3D model'), () => { jobDialog.close(); openModel3d(job.image_ids[0]); }]);
+  else if (done) actions.push(['view', 'btn primary small', op === 'video' ? 'video' : 'image', op === 'video' ? t('View video') : t('View image'), () => { jobDialog.close(); openViewer(job.image_ids[0], { history: viewerDialog.open ? 'replace' : 'push' }); }]);
   if (!fixed && op === 'edit' && job.parent_id) actions.push(['edit', 'btn secondary small', 'pencil', t('Use in the edit'), () => useInEdit(latest())]);
+  else if (op === '3d') actions.push(['reuse', 'btn secondary small', 'cube', t('Make again'), () => { const current = latest(); jobDialog.close(); useJobPrompt(current); }]);
   else if (!fixed) actions.push(['reuse', 'btn secondary small', 'compose', t('Use prompt'), () => { const current = latest(); jobDialog.close(); useJobPrompt(current); }]);
   if (job.launchError) actions.push(['launch', 'btn secondary small', 'redo', t('Try to start'), () => launch(job.id)]);
   if (problem && !job.launchError) {
@@ -2600,8 +2668,8 @@ $('#view-button').onclick = () => {
 // Albums
 // ---------------------------------------------------------------------------
 /** The albums the stories made, by kind, in the order the menus list them, and the icon of each kind. */
-const ALBUM_KINDS = [['story', t('Stories')], ['comic', t('Comics and manga')], ['vn', t('Visual novels')]];
-const ALBUM_ICON = { story: 'book', comic: 'comic', vn: 'dialogue' };
+const ALBUM_KINDS = [['story', t('Stories')], ['comic', t('Comics and manga')], ['vn', t('Visual novels')], ['covers', t('Audio')]];
+const ALBUM_ICON = { story: 'book', comic: 'comic', vn: 'dialogue', covers: 'music' };
 /** Whether an album's items show in the library too, or only in the album. */
 async function setAlbumLibrary(album, library) {
   try {
@@ -2727,6 +2795,9 @@ document.addEventListener('keydown', e => {
 
 // Import from the device: the image joins the gallery as the start of a new lineage.
 async function importFiles(files, { pasted = false } = {}) {
+  // Sounds go to the Audio section, which opens to show them arrive.
+  const sounds = files.filter(f => f.type.startsWith('audio/') || /\.(mp3|wav|flac|ogg|oga|opus|m4a|aac)$/i.test(f.name || ''));
+  if (sounds.length) { setSection('audio'); audioUi.importFiles(sounds); files = files.filter(f => !sounds.includes(f)); if (!files.length) return; }
   const videos = files.filter(isVideoFile);
   const images = files.filter(f => !isVideoFile(f) && ['image/png', 'image/jpeg', 'image/webp'].includes(f.type));
   if (!images.length && !videos.length) { toast(t('Use PNG, JPEG or WebP images, or MP4, MOV or WebM videos.')); return; }
@@ -2800,6 +2871,9 @@ const viewerDialog = $('#viewer');
  */
 async function openViewer(id, { history: mode = 'push', at = null, immersive = false } = {}) {
   if (!state.unlocked) return;
+  // A 3D model has a viewer of its own.
+  if (itemById(id)?.kind === '3d') { if (viewerDialog.open || mode !== 'none') openModel3d(id); else model3dUi.open(id, { history: 'none' }); return; }
+  if (model3dUi.isOpen()) model3dUi.close('handoff');
   const opening = !viewerDialog.open;
   if (opening) { stopAllHoverVideos(); viewerDialog.showModal(); viewer.pushed = false; viewer.onlyImmersive = false; }
   // Asked for in the same tap that opened it: the browser gives the whole screen only then.
@@ -2817,6 +2891,8 @@ async function openViewer(id, { history: mode = 'push', at = null, immersive = f
     const needLineage = !viewer.lineage || !viewer.lineage.nodes.some(n => n.id === id);
     const [detail, lineage] = await Promise.all([api('detail', undefined, { id }), needLineage ? api('lineage', undefined, { id }) : null]);
     if (token !== viewer.token) return;
+    // A 3D model the gallery has not listed (an address, a request): its own viewer takes this one's place.
+    if (detail.image?.kind === '3d') { loaded(); openModel3d(id); return; }
     viewer.item = detail.image; loaded();
     if (lineage) viewer.lineage = lineage;
     if (changed) { viewer.compare = false; clearMask(); resetZoom(); }
@@ -2866,11 +2942,13 @@ window.addEventListener('popstate', () => {
   const match = location.hash.match(/^#v\/([a-f0-9]{32})$/);
   if (match && state.unlocked) openViewer(match[1], { history: 'none' });
   else if (viewerDialog.open) { viewer.closeReason = 'pop'; viewerDialog.close(); }
+  else if (model3dUi.isOpen()) model3dUi.close('pop');
   if (match || !state.unlocked) return;
   // Back and forward through the stories: a story, the list, or out to the images.
   const vnPlace = location.hash.match(VN_HASH), place = vnPlace || location.hash.match(STORIES_HASH);
   if (place) { const section = vnPlace ? 'vn' : 'stories'; if (state.section !== section) setSection(section, { remember: false }); stories.route(place[1] || null, Boolean(place[2])); }
-  else if (WRITING[state.section]) setSection('images', { remember: false });
+  else if (location.hash === AUDIO_HASH) { if (state.section !== 'audio') setSection('audio', { remember: false }); }
+  else if (WRITING[state.section] || state.section === 'audio') setSection('images', { remember: false });
 });
 $('#viewer-close').onclick = closeViewer;
 
@@ -2885,9 +2963,9 @@ function nodeOf(id) { return viewer.lineage?.nodes.find(n => n.id === id); }
 function renderViewer() {
   const video = isVideo(viewer.item);
   viewerDialog.dataset.kind = video ? 'video' : 'image';
-  $('#versions-aside').setAttribute('aria-label', video ? t('Saved frames') : t('Versions'));
   renderViewerHeader();
-  if (video) { renderVideoPanel(); renderFrames(); renderPlayer(); renderStack(); renderCover(); return; }
+  // A video has the same versions column as an image (its stack as a tree or in time order), with its saved frames under it.
+  if (video) { renderVideoPanel(); renderFrames(); renderPlayer(); renderVersions(); return; }
   renderEditPanel();
   renderInfo();
   renderVersions();
@@ -2927,9 +3005,9 @@ async function navigate(step) {
   const target = state.gallery.items[index + step];
   if (target) openViewer(target.id, { history: 'replace' });
 }
-/** ↑ and ↓: the previous or next version in the order the versions panel shows (tree or chronological), or for a video the next item of its stack. */
+/** ↑ and ↓: the previous or next version in the order the versions panel shows (tree or chronological), for a video too. */
 function navigateVersion(step) {
-  const nodes = $$(`${isVideo(viewer.item) ? '#stack-list' : '#versions-list'} button.vnode[data-id]`), at = nodes.findIndex(el => el.dataset.id === viewer.id);
+  const nodes = $$('#versions-list button.vnode[data-id]'), at = nodes.findIndex(el => el.dataset.id === viewer.id);
   const target = at < 0 ? null : nodes[at + step];
   if (target) openViewer(target.dataset.id, { history: 'replace' });
 }
@@ -3070,6 +3148,9 @@ const STACKED = '(max-width: 920px), (orientation: portrait) and (max-width: 118
 // what comes under it moves up for a wide picture and down for a tall one. Nothing of the picture is cut off.
 const PHONE = '(max-width: 699.98px), (max-height: 540px)';
 const STRIP = 46, BRUSH_STRIP = 56; // under the picture on a phone: its size, Comparar and Ajustar; over them, the brush's bar
+// Side by side, the picture keeps this margin above and below it; a video's floating bar sits in the one below, 6px from
+// the stage's edge and 6px from the picture (style.css).
+const STAGE_MARGIN = 52, FLOATING_BAR_GAP = 12;
 let stageUnder = 0; // the height of what the stage holds under the picture, where the picture never goes
 function fitStage() {
   const stage = $('#stage'), frame = $('#stage-frame');
@@ -3078,14 +3159,19 @@ function fitStage() {
   const immersive = viewerDialog.classList.contains('immersive');
   const stacked = matchMedia(STACKED).matches && viewer.mode !== 'expand' && !immersive;
   const phone = stacked && matchMedia(PHONE).matches;
-  // A video keeps its controls below the picture; the picture is centered in the space above them.
-  const bar = isVideo(viewer.item) && !immersive ? $('#video-bar').offsetHeight : 0;
-  const under = bar || (phone ? STRIP + (viewer.mode === 'mask' ? BRUSH_STRIP : 0) : 0);
+  // A video keeps its controls below the picture. Where the viewer stacks they are a strip right under it, and the
+  // picture is centered in the space above them. Side by side they float in the margin under the picture, where an image
+  // has its chips, so a video takes the place and the size an image has there; the margin grows only by what the bar
+  // needs beyond it (a bar in two rows, on a narrow stage).
+  const video = isVideo(viewer.item) && !immersive, barHeight = video ? $('#video-bar').offsetHeight : 0;
+  const bar = stacked ? barHeight : 0;
+  const lift = video && !stacked ? Math.max(0, barHeight + FLOATING_BAR_GAP - STAGE_MARGIN) : 0;
+  const under = bar || lift || (phone ? STRIP + (viewer.mode === 'mask' ? BRUSH_STRIP : 0) : 0);
   stageUnder = under;
   stage.style.paddingBottom = under ? `${under}px` : '';
   stage.style.setProperty('--under', `${under}px`);
   stage.classList.toggle('edge', phone); stage.dataset.mode = viewer.mode;
-  const room = immersive ? 0 : phone ? under : bar ? bar + 40 : 104;
+  const room = immersive ? 0 : phone ? under : bar ? bar + 40 : STAGE_MARGIN * 2 + lift;
   if (phone) {
     // Held upright, the picture always takes the whole width, however tall that makes it: the page scrolls. With the
     // phone lying down, or while an area is painted, the picture stays within the screen, to be seen whole.
@@ -3270,8 +3356,9 @@ function renderCover() {
   button.replaceChildren(icon(mine ? 'undo' : 'image'), mine ? (stack ? t('Back to the newest item') : t('Back to the newest version')) : stack ? t('Use as the stack\'s cover') : t('Use this one as the cover'));
 }
 /**
- * A stack made by hand: the versions panel lists all its items (each image a tree of its own) under "Pilha", and a
- * video shows them above its frames. The bar under the list takes this image (with its versions) out, or undoes it.
+ * A stack made by hand: the versions panel lists all its items (each image a tree of its own, each video an item of its
+ * own) under "Pilha", whether an image or a video is on screen. The bar under the list takes this item (with its
+ * versions) out, or undoes the stack.
  */
 function renderStack() {
   const lineage = viewer.lineage, item = viewer.item, video = isVideo(item);
@@ -3279,24 +3366,14 @@ function renderStack() {
   const live = stack ? lineage.nodes.filter(n => !n.deleted) : [];
   setText($('#versions-title'), stack ? t('Stack') : t('Versions'));
   $('#versions-title').title = stack ? t('↑ and ↓ go through the stack\'s items in the order of this list') : t('↑ and ↓ go through the versions in the order of this list');
-  $('#stack-head').hidden = $('#stack-list').hidden = !(stack && video);
   $('#stack-bar').hidden = !stack;
-  if (!stack) { $('#stack-list').replaceChildren(); delete $('#stack-list').dataset.shape; return; }
+  if (!stack) return;
   const images = new Set(live.map(n => n.root)).size;
   const items = plural(live.length, t('{n} item'), t('{n} items'));
   setText($('#stack-note'), images < live.length
     ? t('A stack you put together: {items}, from {images} with their versions. In the library, a single card.', { items, images: plural(images, t('{n} image'), t('{n} images')) })
     : t('A stack you put together: {items}. In the library, a single card.', { items }));
   $('#stack-leave').title = video ? t('This video leaves the stack') : t('This image leaves the stack with all its versions');
-  if (video) {
-    setText($('#stack-count'), number(live.length));
-    const list = $('#stack-list'), shape = JSON.stringify([viewer.id, live]);
-    if (list.dataset.shape !== shape) {
-      list.dataset.shape = shape;
-      const numbers = currentNumbers();
-      list.replaceChildren(h('div', { class: 'timeline' }, [...live].sort((a, b) => a.created - b.created).map(node => versionNode(node, numbers))));
-    }
-  }
 }
 $('#stack-leave').onclick = async () => {
   const item = shownItem(); if (!item) return;
@@ -3465,19 +3542,22 @@ function renderInfo() {
   const item = viewer.item; if (!item) return;
   // Frames saved from a video are imports too: no prompt, and a way back to the video.
   const frame = item.operation === 'frame' ? item.source || {} : null;
-  const imported = item.operation === 'import' || !!frame;
+  // So are views saved from a 3D model, with a way back to the model.
+  const view = item.operation === 'view' ? item.source || {} : null;
+  const imported = item.operation === 'import' || !!frame || !!view;
   // A version made on the device (Limpar, or a crop) has no prompt either: it says what was done.
   const cleaned = item.operation === 'clean', cropped = item.operation === 'crop';
   // Fotorrealista and Melhorar show their whole prompt here; what the person wrote shows above it, to copy on its own.
   const typed = typedText(item);
-  $('#prompt-heading').textContent = item.operation === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : item.operation === 'expand' ? t('Expansion') : item.operation === 'upscale' ? t('Upscale') : cleaned ? t('Cleanup') : cropped ? t('Crop') : frame ? t('Source') : 'Prompt';
+  $('#prompt-heading').textContent = item.operation === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : item.operation === 'expand' ? t('Expansion') : item.operation === 'upscale' ? t('Upscale') : cleaned ? t('Cleanup') : cropped ? t('Crop') : frame || view ? t('Source') : 'Prompt';
   const text = item.operation === 'expand' ? (item.label || t('Automatic expansion')) : item.operation === 'upscale' ? (item.label || t('Upscale'))
     : cleaned ? (item.made_on === 'server' ? t('{label}: specks and fine lines removed on the server, without using the API.', { label: item.label || t('Cleanup') })
       : t('{label}: specks and fine lines removed on this device, without using the API.', { label: item.label || t('Cleanup') }))
     : cropped ? (item.made_on === 'server' ? t('{label}: made on the server, without using the API. The version it came from is still saved.', { label: item.label || t('Crop') })
       : t('{label}: made on this device, without using the API. The version it came from is still saved.', { label: item.label || t('Crop') })) : item.prompt;
-  $('#info-prompt').textContent = text || (frame ? (frame.video_id ? t('Frame {n} ({time}) saved from a video.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) }) : t('Frame {n} ({time}) saved from a video that is not in the gallery.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) })) : imported ? t('Image imported from the computer.') : '');
+  $('#info-prompt').textContent = text || (frame ? (frame.video_id ? t('Frame {n} ({time}) saved from a video.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) }) : t('Frame {n} ({time}) saved from a video that is not in the gallery.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) })) : view ? (view.model_id ? t('A view saved from a 3D model.') : t('A view saved from a 3D model that is no longer in the gallery.')) : imported ? t('Image imported from the computer.') : '');
   $('#open-video').hidden = !frame?.video_id;
+  $('#open-model').hidden = !view?.model_id;
   $('#convert-jpeg').hidden = !canConvert(item);
   $('#info-prompt').classList.toggle('empty', !text);
   $('#prompt-editor').hidden = true; $('#info-prompt').hidden = false;
@@ -3499,6 +3579,9 @@ function renderInfo() {
     [t('Size'), `${item.width} × ${item.height}`],
     [t('Created'), dateTime(item.created)],
   ];
+  // The file, as a video's details say it: its format and how large it is.
+  const fileType = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' }[item.mime] || String(item.mime || '').replace(/^image\//, '').toUpperCase();
+  if (Number.isFinite(item.bytes)) rows.push([t('File'), [fileType, fileSize(item.bytes)].filter(Boolean).join(' · ')]);
   if (frame) rows.push([t('Position in the video'), `frame ${((frame.frame ?? 0) + 1).toLocaleString(locale)} · ${timecode(frame.time)}`]);
   if (!imported && item.options) {
     rows.push([t('Model'), model?.label || o.model], [t('Quality'), [...QUALITY, ...QUALITY_EXTENDED].find(([v]) => v === o.quality)?.[1] || o.quality]);
@@ -3507,7 +3590,9 @@ function renderInfo() {
     // The GPU saves a JPEG or WebP at the quality the request had (Settings › GPU for a PNG turned into a JPEG), and
     // Converter para JPEG at the one it was converted at.
     const lossy = (gpu || !!item.converted) && ['jpeg', 'webp'].includes(o.format) && Number.isFinite(o.compression);
-    rows.push([t('Format'), lossy ? t('{format}, quality {quality}', { format: String(o.format).toUpperCase(), quality: number(o.compression) }) : String(o.format || '').toUpperCase()]);
+    // The File row above already names the format; this one stays for the quality a JPEG or WebP was saved at.
+    if (lossy) rows.push([t('Format'), t('{format}, quality {quality}', { format: String(o.format).toUpperCase(), quality: number(o.compression) })]);
+    else if (!Number.isFinite(item.bytes)) rows.push([t('Format'), String(o.format || '').toUpperCase()]);
     if (o.thinking && o.thinking !== 'off') rows.push([t('Planning'), gpu ? (item.planning_skipped ? t('MiniMax\'s expander failed, made with the prompt as written') : t('MiniMax\'s expander'))
       : `${THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking}${PLANNING_SKIPPED[item.planning_skipped] ? `: ${PLANNING_SKIPPED[item.planning_skipped]}` : ''}`]);
     if (gpu) rows.push(...gpuPictureRows(o, item.made));
@@ -3523,7 +3608,7 @@ function renderInfo() {
   // Converter para JPEG: what the file was before.
   const converted = item.converted;
   if (converted) rows.push([t('Converted'), t('From {format} ({size}) to JPEG at quality {quality}, on {date}', { format: String(converted.from || 'png').toUpperCase(),
-    size: megabytes(converted.bytes || 0), quality: number(converted.quality || 0), date: dateTime(converted.at) })]);
+    size: fileSize(converted.bytes || 0), quality: number(converted.quality || 0), date: dateTime(converted.at) })]);
   $('#info-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 /** Converter para JPEG: a picture (not a video) that is a PNG or WebP with no transparent background. */
@@ -3538,9 +3623,9 @@ $('#convert-jpeg').onclick = async () => {
   toast(t('Converting to JPEG…'));
   try {
     const result = await api('convert-jpeg', { id: item.id });
-    if (viewer.item?.id === item.id) { viewer.item = { ...viewer.item, ...result.image }; renderInfo(); }
+    if (viewer.item?.id === item.id) { viewer.item = { ...viewer.item, ...result.image, bytes: result.after }; renderInfo(); }
     refreshAfterJobs();
-    toast(t('Converted to JPEG: {before} became {after}.', { before: megabytes(result.before), after: megabytes(result.after) }));
+    toast(t('Converted to JPEG: {before} became {after}.', { before: fileSize(result.before), after: fileSize(result.after) }));
   } catch (e) { toast(e.message, { tone: 'error' }); }
   finally { button.disabled = false; }
 };
@@ -3568,6 +3653,8 @@ function addReference(item) {
   toast(existing < 0 ? t('Added to the references as @{n}.', { n: state.refs.length }) : t('Already in the references as @{n}.', { n: existing + 1 }));
 }
 $('#as-reference').onclick = () => { if (viewer.item) addReference(viewer.item); };
+$('#model3d-open').onclick = () => { const item = viewer.item; if (item) model3dUi.compose({ image: { id: item.id, width: item.width, height: item.height, title: item.title || snippet(displayText(item), 60) }, album: state.gallery.album?.id || null }); };
+$('#open-model').onclick = () => { const source = viewer.item?.source; if (source?.model_id) openModel3d(source.model_id); };
 $('#animate-open').onclick = () => { const item = viewer.item; if (item) gpuUi.open({ prompt: $('#edit-prompt').value, keys: [{ at: 0, id: item.id, width: item.width, height: item.height }] }); };
 $('#open-video').onclick = () => { const source = viewer.item?.source; if (source?.video_id) openViewer(source.video_id, { history: 'replace', at: source.time }); };
 
@@ -4628,6 +4715,23 @@ async function sendPiece(upload, offset, body) {
   }
 }
 
+/**
+ * A file sent to the server in pieces as a video is (video-start, video-chunk), for the Audio section: a sound from the
+ * computer, the microphone or the editor. Returns the upload's id, which audio-finish turns into a track.
+ */
+async function uploadBlob(blob) {
+  const started = await api('video-start', { size: blob.size });
+  const upload = { id: started.id, piece: started.piece, controller: new AbortController(), cancelled: false };
+  let sent = 0, stalls = 0;
+  while (sent < blob.size) {
+    const received = await sendPiece(upload, sent, blob.slice(sent, Math.min(blob.size, sent + upload.piece)));
+    stalls = received > sent ? 0 : stalls + 1;
+    if (stalls > 3) throw new Error(t('The server is not storing the file.'));
+    sent = received;
+  }
+  return upload.id;
+}
+
 async function cancelUpload(upload) {
   if (!['uploading', 'finishing', 'failed'].includes(upload.status)) return;
   if (upload.status !== 'failed' && !await confirmAction({ title: t('Cancel the upload?'), message: t('The video does not stay in the gallery. The frames already saved stay there.'), confirm: t('Cancel upload'), danger: true })) return;
@@ -4653,7 +4757,7 @@ function adoptUpload(upload) {
   viewer.item = { ...upload.image, src: upload.src, upload };
   viewer.id = upload.image.id;
   history.replaceState(history.state, '', `#v/${upload.image.id}`);
-  renderViewerHeader(); renderVideoPanel(); loadFrames();
+  renderViewerHeader(); renderVideoPanel(); loadFrames(); refreshLineage();
   toast(t('Video saved to the gallery.'));
 }
 
@@ -4897,21 +5001,45 @@ function videoKey(e) {
   e.preventDefault(); run();
 }
 
-// Inspector: details, frame rate and upload progress
+// Inspector, laid out as an image's: the frame on screen and its tools on top (where an image has its edit), then the
+// prompt, the buttons and the details, then the frame rate and the upload progress.
 function renderVideoPanel() {
   const item = viewer.item; if (!isVideo(item)) return;
+  const saved = !!item.id && !item.local;
+  // A video made on the GPU keeps the prompt it was asked with; one sent from the computer says so, as an imported image does.
+  const prompt = item.prompt || '';
+  setText($('#video-info-prompt'), prompt || t('Video imported from the computer.'));
+  $('#video-info-prompt').classList.toggle('empty', !prompt);
+  $('#video-info-copy').hidden = !prompt;
+  $('#video-reuse').hidden = !prompt || !saved;
+  $('#video-from').hidden = !saved;
+  // The first rows are those of an image (type, size, date, file), then what only a video has, then how the GPU made it.
   const format = item.format || (item.mime === 'video/webm' ? 'WebM' : 'MP4');
-  const rows = [[t('Duration'), timecode(player.duration || item.duration)], [t('Resolution'), `${item.width} × ${item.height}`], ['Frames', number(player.frames)],
-    [t('File'), `${format} · ${megabytes(item.size || 0)}`]];
-  if (!item.local) rows.push([t('Sent'), dateTime(item.created)]);
+  const made = item.generated ? gpuUi.rows({ options: item.options || {}, inputs: [] }) : [];
+  const kind = made.find(([k]) => k === t('Kind'))?.[1];
+  const rows = [[t('Type'), kind || t('Video')], [t('Size'), `${item.width} × ${item.height}`]];
+  if (!item.local) rows.push([t('Created', { ctx: 'video' }), dateTime(item.created)]);
+  rows.push([t('File'), `${format} · ${fileSize(item.size || 0)}`], [t('Duration'), timecode(player.duration || item.duration)], ['Frames', number(player.frames)]);
+  // The length asked for is the duration above, and the kind is the type.
+  rows.push(...made.filter(([k]) => k !== t('Kind') && k !== t('Length')));
+  const seed = item.seed ?? item.options?.seed;
+  if (item.generated && seed !== null && seed !== undefined) rows.push([t('Seed'), String(seed)]);
   $('#video-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
-  $('#video-from-part').hidden = !item.id || !!item.local;
   const rates = [...new Set([player.fps, ...(player.detected ? [player.detected] : []), ...COMMON_RATES.map(snapFps)])].sort((a, b) => a - b);
   fillSelect($('#video-fps'), rates.map(rate => [String(rate), `${fpsLabel(rate)}${rate === player.detected ? (player.fpsSource === 'manual' ? ' (detectado)' : '') : ''}`]), String(player.fps));
   $('#video-fps-hint').textContent = { file: t('Read from the file.'), measured: t('Measured in the browser.'), manual: t('Chosen by you. Go back to the detected value if frames skip or repeat.') }[player.fpsSource]
     || t('Could not detect it; using 30. If the arrows skip or repeat frames, choose the right rate.');
   renderUploadBox();
 }
+$('#video-info-copy').onclick = async () => { try { await navigator.clipboard.writeText(viewer.item?.prompt || ''); toast(t('Prompt copied.')); } catch { toast(t('Could not copy.'), { tone: 'error' }); } };
+// Usar prompt of a video made on the GPU: the video window with its prompt and options, as the request's own Usar prompt.
+// Its seed stays behind (a new video, not the same one again), and so do the pictures it started from.
+$('#video-reuse').onclick = () => {
+  const item = viewer.item; if (!isVideo(item) || !item.prompt) return;
+  const { seed: _, ...options } = item.options || {};
+  useJobPrompt({ kind: 'video', prompt: item.prompt, options, inputs: [] });
+  if (item.parent_ids?.length) toast(t('Prompt and options copied. The references were not copied.'));
+};
 $('#video-fps').onchange = () => {
   const time = currentFrame() / player.fps;
   Object.assign(player, { fps: Number($('#video-fps').value), fpsSource: Number($('#video-fps').value) === player.detected ? 'file' : 'manual' });
@@ -5130,7 +5258,9 @@ function historyItem(item) {
   const duration = active ? t('{time} ago', { time: clock(now() - job.created) }) : job.status === 'completed' ? `levou ${clock(job.updated - job.created)}` : '';
   const thumb = h('div', { class: 'request-thumb', title: t('Request details'), onclick: () => openJobDetails(job.id, job) }, job.image_ids.length ? thumbOf(job.image_ids[0], 'request') : icon(job.status === 'failed' || job.status === 'uncertain' ? 'alert' : 'image'));
   const actions = [];
-  if (job.image_ids.length) actions.push(h('button', { type: 'button', class: 'btn secondary small', onclick: () => { historyDialog.close(); if (state.section !== 'images') setSection('images'); openViewer(job.image_ids[0]); } }, t('Open')));
+  if (job.image_ids.length) actions.push(h('button', { type: 'button', class: 'btn secondary small', onclick: () => { historyDialog.close();
+    if (job.kind === 'audio') { if (state.section !== 'audio') setSection('audio'); audioUi.openTrack(job.image_ids[0]); return; }
+    if (state.section !== 'images') setSection('images'); openViewer(job.image_ids[0]); } }, t('Open')));
   if (!active) actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: async () => { try { await retryJob(job); historyDialog.close(); toast(t('Request repeated.')); } catch (e) { toast(e.message, { tone: 'error' }); } } }, icon('redo'), t('Repeat')));
   actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: () => { historyDialog.close(); useJobPrompt(job); } }, t('Use prompt')));
   actions.push(h('button', { type: 'button', class: 'btn ghost small', onclick: () => copyText(job.prompt) }, icon('copy'), t('Copy')));
@@ -5419,7 +5549,15 @@ function renderAccount() {
   $('#mcp-status').textContent = mcp ? t('Active token, created on {created}. {used}', { created: dateTime(mcp.created), used: mcp.used ? t('Last used on {used}.', { used: dateTime(mcp.used) }) : t('Not used yet.') }) : t('No active token.');
   $('#mcp-revoke').hidden = !mcp;
   $('#mcp-generate').textContent = mcp ? t('Generate a new token') : t('Generate token');
+  $('#recovery-on').checked = user.recovery !== 'off';
+  $('#recovery-status').textContent = user.recovery === 'ready' ? t('On: an administrator can give you a new password.') : user.recovery === 'pending' ? t('On. It is ready once an administrator signs in with this version.') : t('Off: only your password opens your library.');
 }
+$('#recovery-on').onchange = async e => {
+  const on = e.target.checked; setError('#settings-error');
+  if (!on && !await confirmAction({ title: t('Turn off password recovery?'), message: t('Without it, nobody can give you a new password: if you forget yours, your pictures and stories cannot be opened again.'), confirm: t('Turn off') })) { e.target.checked = true; return; }
+  try { state.user = (await api('recovery', { on })).user; renderAccount(); toast(on ? t('Password recovery on.') : t('Password recovery off.')); }
+  catch (err) { setError('#settings-error', err.message); renderAccount(); }
+};
 /** The token once, ready to paste into a Claude connector (URL) or into Claude Code (header). */
 function tokenBlock(url, token) {
   const row = (label, value) => {
@@ -5458,37 +5596,112 @@ $('#rename-form').onsubmit = async e => {
 };
 
 async function loadUsers() {
-  try { renderUsers((await api('users')).users); } catch (err) { setError('#settings-error', err.message); }
+  try { const result = await api('users'); renderUsers(result.users, result.can_reset); } catch (err) { setError('#settings-error', err.message); }
 }
-function renderUsers(users) {
+// Settings › Users: each user with Edit (name, administrator, a new password) and Delete. Changing who is an
+// administrator changes nothing in anyone's library; there is always one, and a new password works only for a user who
+// allows recovery (Name and password) and once the administrator holds the recovery key.
+function renderUsers(users, canReset) {
+  const admins = users.filter(u => u.admin).length;
   $('#users-list').replaceChildren(...users.map(user => {
     const self = user.id === state.user?.id;
-    const meta = [plural(user.images, t('{n} image'), t('{n} images')), user.has_key ? '' : t('no API key'), user.mcp ? t('MCP on') : '', t('created on {date}', { date: dateTime(user.created) })].filter(Boolean).join(' · ');
+    const recovery = user.recovery === 'off' ? t('password recovery off') : user.recovery === 'pending' ? t('recovery after the next sign-in') : '';
+    const meta = [plural(user.images, t('{n} image'), t('{n} images')), user.has_key ? '' : t('no API key'), user.mcp ? t('MCP on') : '', recovery, t('created on {date}', { date: dateTime(user.created) })].filter(Boolean).join(' · ');
     const row = h('div', { class: 'user-row' }, h('div', { class: 'user-main' },
       h('span', { class: 'user-name' }, user.name, self ? h('span', { class: 'muted' }, ' ' + t('(you)')) : '', user.admin ? h('span', { class: 'pill' }, t('Administrator')) : ''),
       h('span', { class: 'muted' }, meta)));
-    if (self) return row;
-    const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, 'aria-label': t('Your password') });
-    const confirmBox = h('form', { class: 'user-delete stack', hidden: true },
-      h('p', { class: 'hint' }, t('Deleting {name} erases this user\'s library ({images}) and their requests, for good. Type your password to confirm.', { name: user.name, images: plural(user.images, t('{n} image'), t('{n} images')) })),
-      password,
-      h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { confirmBox.hidden = true; password.value = ''; } }, t('Cancel')),
-        h('button', { type: 'submit', class: 'btn danger small' }, t('Delete user'))));
-    confirmBox.onsubmit = async e => {
-      e.preventDefault(); setError('#settings-error');
-      try { await api('user-delete', { id: user.id, password: password.value }); toast(t('User {name} deleted.', { name: user.name })); loadUsers(); }
-      catch (err) { setError('#settings-error', err.message); password.select(); }
-    };
-    row.append(h('button', { type: 'button', class: 'icon-btn small danger', title: t('Delete {name}', { name: user.name }), 'aria-label': t('Delete {name}', { name: user.name }),
-      onclick: () => { confirmBox.hidden = !confirmBox.hidden; if (!confirmBox.hidden) password.focus(); } }, icon('trash')), confirmBox);
+    const actions = h('div', { class: 'user-actions' });
+    const editor = userEditor(user, { self, lastAdmin: user.admin && admins <= 1, canReset });
+    const toggle = (box, other) => { other.hidden = true; box.hidden = !box.hidden; if (!box.hidden) box.querySelector('input:not([type=checkbox]):not([disabled])')?.focus(); };
+    let confirmBox = null;
+    actions.append(h('button', { type: 'button', class: 'icon-btn small', title: t('Edit {name}', { name: user.name }), 'aria-label': t('Edit {name}', { name: user.name }), 'aria-expanded': 'false',
+      onclick: e => { toggle(editor, confirmBox || h('div')); e.currentTarget.setAttribute('aria-expanded', String(!editor.hidden)); } }, icon('pencil')));
+    if (!self) {
+      const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, 'aria-label': t('Your password') });
+      confirmBox = h('form', { class: 'user-delete stack', hidden: true },
+        h('p', { class: 'hint' }, t('Deleting {name} erases this user\'s library ({images}) and their requests, for good. Type your password to confirm.', { name: user.name, images: plural(user.images, t('{n} image'), t('{n} images')) })),
+        password,
+        h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { confirmBox.hidden = true; password.value = ''; } }, t('Cancel')),
+          h('button', { type: 'submit', class: 'btn danger small' }, t('Delete user'))));
+      confirmBox.onsubmit = async e => {
+        e.preventDefault(); setError('#settings-error');
+        try { await api('user-delete', { id: user.id, password: password.value }); toast(t('User {name} deleted.', { name: user.name })); loadUsers(); }
+        catch (err) { setError('#settings-error', err.message); password.select(); }
+      };
+      actions.append(h('button', { type: 'button', class: 'icon-btn small danger', title: t('Delete {name}', { name: user.name }), 'aria-label': t('Delete {name}', { name: user.name }),
+        onclick: () => toggle(confirmBox, editor) }, icon('trash')));
+    }
+    row.append(actions, editor);
+    if (confirmBox) row.append(confirmBox);
     return row;
   }));
+}
+/** The form that edits one user, under its row. The role and a new password ask for the administrator's own password. */
+function userEditor(user, { self, lastAdmin, canReset }) {
+  const name = h('input', { value: user.name, maxlength: 40, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true, class: 'user-edit-name' });
+  const admin = h('input', { type: 'checkbox', class: 'user-edit-admin', checked: user.admin, disabled: lastAdmin });
+  const password = h('input', { type: 'password', autocomplete: 'new-password', minlength: 12, class: 'user-edit-password' });
+  const again = h('input', { type: 'password', autocomplete: 'new-password', minlength: 12, class: 'user-edit-confirm' });
+  const current = h('input', { type: 'password', autocomplete: 'current-password', class: 'user-edit-current' });
+  const currentWrap = h('label', { hidden: true }, t('Your password, to confirm'), current);
+  const roleHint = lastAdmin ? t('{name} is the only administrator. To take the role away, make another user an administrator first.', { name: user.name })
+    : t('An administrator creates, edits and deletes users, gives a new password to those who allow it and runs the hosting test. The pictures, stories and keys stay with each user.');
+  let passwordPart;
+  if (self) passwordPart = h('p', { class: 'hint' }, t('To change your own password, use Name and password.'));
+  else if (user.recovery === 'off') passwordPart = h('p', { class: 'hint' }, t('{name} turned off password recovery by an administrator, so only their current password opens their library.', { name: user.name }));
+  else if (user.recovery === 'pending') passwordPart = h('p', { class: 'hint' }, t('{name}\'s password can be changed after they next sign in (or use their MCP access) with this version.', { name: user.name }));
+  else if (!canReset) passwordPart = h('p', { class: 'hint' }, t('You do not have the recovery key yet. It arrives when an administrator who has it opens Settings › Users.'));
+  else passwordPart = h('div', { class: 'stack' },
+    h('div', { class: 'row2' }, h('label', {}, t('New password'), password), h('label', {}, t('Confirm new password'), again)),
+    h('p', { class: 'hint' }, t('Leave empty to keep it. With a new password, {name}\'s library, stories and keys stay as they are; their open sessions end, and their MCP access keeps working.', { name: user.name })));
+  const mcp = user.mcp && !self ? h('div', { class: 'row-end user-edit-mcp' }, h('span', { class: 'hint grow' }, t('MCP access on, created on {created}.', { created: dateTime(user.mcp.created) })),
+    h('button', { type: 'button', class: 'btn ghost small danger-text', onclick: async () => {
+      if (!await confirmAction({ title: t('Revoke {name}\'s MCP access?', { name: user.name }), message: t('Clients that use this token lose access to this user. They can make a new token in Settings › MCP access.'), confirm: t('Revoke'), danger: true })) return;
+      setError('#settings-error');
+      try { await api('user-mcp-revoke', { id: user.id }); toast(t('MCP access revoked.')); loadUsers(); } catch (err) { setError('#settings-error', err.message); }
+    } }, t('Revoke MCP access'))) : null;
+  const needsCurrent = () => admin.checked !== user.admin || password.value !== '';
+  const follow = () => { currentWrap.hidden = !needsCurrent(); current.required = !currentWrap.hidden; };
+  admin.addEventListener('change', follow); password.addEventListener('input', follow);
+  const form = h('form', { class: 'user-edit stack', hidden: true, novalidate: true },
+    h('label', {}, t('Name used to sign in'), name),
+    h('label', { class: 'switch' }, admin, h('span', { class: 'switch-track', 'aria-hidden': 'true' }), h('span', {}, t('Administrator'))),
+    h('p', { class: 'hint' }, roleHint),
+    passwordPart, mcp, currentWrap,
+    h('div', { class: 'row-end' }, h('button', { type: 'button', class: 'btn ghost small', onclick: () => { form.reset(); follow(); form.hidden = true; } }, t('Cancel')),
+      h('button', { type: 'submit', class: 'btn primary small' }, t('Save'))));
+  form.onsubmit = async e => {
+    e.preventDefault(); setError('#settings-error');
+    const body = { id: user.id };
+    if (name.value.trim() !== user.name) body.name = name.value.trim();
+    if (admin.checked !== user.admin) body.admin = admin.checked;
+    if (password.value !== '') {
+      if (password.value !== again.value) { setError('#settings-error', t('The new passwords do not match.')); again.select(); return; }
+      if (password.value.length < 12) { setError('#settings-error', t('Use a password between 12 and 1,024 characters.')); password.select(); return; }
+      body.password = password.value;
+    }
+    if (Object.keys(body).length === 1) { form.hidden = true; return; }
+    if (needsCurrent()) {
+      if (!current.value) { setError('#settings-error', t('Type your password to confirm.')); current.focus(); return; }
+      body.current = current.value;
+    }
+    if (self && body.admin === false && !await confirmAction({ title: t('Stop being an administrator?'), message: t('You stop seeing Users and the hosting test here. Your pictures, stories and keys stay as they are, and another administrator can give the role back.'), confirm: t('Stop being an administrator'), danger: true })) return;
+    try {
+      const result = await api('user-update', body);
+      const done = [body.name ? t('Name saved.') : '', body.admin === true ? t('{name} is now an administrator.', { name: result.user.name }) : body.admin === false ? t('{name} is no longer an administrator.', { name: result.user.name }) : '',
+        body.password ? t('New password saved for {name}.', { name: result.user.name }) : ''].filter(Boolean).join(' ');
+      toast(done);
+      state.user = result.self; renderAccount();
+      if (state.user.admin) loadUsers();
+    } catch (err) { setError('#settings-error', err.message); (err.status === 403 ? current : name).select?.(); }
+  };
+  return form;
 }
 $('#user-form').onsubmit = async e => {
   e.preventDefault(); setError('#settings-error');
   if ($('#user-password').value !== $('#user-confirm').value) { setError('#settings-error', t('The new user\'s passwords do not match.')); return; }
   try {
-    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, mcp: $('#user-mcp').checked });
+    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, mcp: $('#user-mcp').checked, admin: $('#user-admin').checked });
     $('#user-form').reset(); loadUsers();
     $('#user-created').replaceChildren(h('p', { class: 'hint' }, result.user.has_key ? t('User {name} created, with your API key. To use their library, sign out and sign in with their name and password.', { name: result.user.name })
       : t('User {name} created. To use their library, sign out and sign in with their name and password.', { name: result.user.name })),

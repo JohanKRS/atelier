@@ -144,6 +144,12 @@ final class Jobs
         if (isset($input['album'])) { Vault::validId((string)$input['album']); if ($this->vault->hasAlbum((string)$input['album'])) $payload['album'] = (string)$input['album']; }
         if ($cleaned !== null) $payload['cleaned'] = $cleaned;
         if ($cleanFirst !== null) $payload['clean_first'] = $cleanFirst;
+        // A cover or poster for a track or a music album of the Audio section: the first picture becomes its cover, and
+        // the pictures go into the album of the covers (out of the library) unless the request names another.
+        if (isset($input['cover_for'])) {
+            $payload['cover_for'] = $this->coverTarget($input['cover_for'], $key);
+            $payload['album'] ??= $this->vault->coversAlbum($key);
+        }
         // What the person wrote in the box when the prompt is a ready-made instruction put together with it (Fotorrealista,
         // Melhorar, Ampliar, Expandir): the details offer it to copy apart from the whole prompt. '' means nothing written.
         if (array_key_exists('typed', $input)) {
@@ -334,6 +340,26 @@ final class Jobs
         $source = $this->find($from, $key); if (!$source) throw new HttpError(404, t('Request not found.'));
         $source = $this->withInputs($source, $key);
         $gpu = $source['runner'] !== null;
+        // A sound again: the same request (a new take, with a new seed unless one was set), into the album it went to.
+        if ($gpu && ($source['payload']['kind'] ?? 'video') === 'audio') {
+            $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+            $p = $source['payload'];
+            foreach ($p['media'] ?? [] as $m) { try { $this->vault->audio((string)$m['id'], $key); } catch (HttpError) { throw new HttpError(422, t('A track this request used is no longer in the library.')); } }
+            $p['image_ids'] = []; $p['error'] = null; unset($p['dismissed'], $p['error_kind'], $p['upload'], $p['made'], $p['sent']);
+            if ($album !== null) { Vault::validId($album); $p['album'] = $album; }
+            $this->insert($id, $p, $key, 'gpu');
+            return [$this->publicJob($this->find($id, $key))];
+        }
+        // A 3D model again: the same pictures and options (a new seed unless one was set).
+        if ($gpu && ($source['payload']['kind'] ?? 'video') === '3d') {
+            $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+            $p = $source['payload'];
+            foreach ($p['media'] ?? [] as $m) { try { $this->vault->still((string)$m['id'], $key); } catch (HttpError) { throw new HttpError(422, t('A picture this request used is no longer in the library.')); } }
+            $p['image_ids'] = []; $p['error'] = null; unset($p['dismissed'], $p['error_kind'], $p['upload'], $p['made']);
+            if ($album !== null) { Vault::validId($album); $p['album'] = $album; }
+            $this->insert($id, $p, $key, 'gpu');
+            return [$this->publicJob($this->find($id, $key))];
+        }
         if ($gpu && ($source['payload']['kind'] ?? 'video') === 'video') {
             $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
             $p = $source['payload'];
@@ -466,12 +492,13 @@ final class Jobs
         // show the request either, the album does.
         $album = is_string($p['album'] ?? null) ? $p['album'] : null;
         return ['id'=>$r['id'],'status'=>$r['status'],'phase'=>$r['phase'] ?? null,'created'=>(int)$r['created'],'updated'=>(int)$r['updated'],
-            'prompt'=>$p['prompt'],'label'=>$p['label'] ?? null,'options'=>$p['options'],'image_ids'=>$p['image_ids'],'error'=>self::errorFor($r),'error_kind'=>$p['error_kind'] ?? null,
+            // A 3D model has no prompt: its name stands for it.
+            'prompt'=>$p['prompt'],'label'=>$p['label'] ?? (($p['kind'] ?? null) === '3d' ? ($p['title'] ?? null) : null),'options'=>$p['options'],'image_ids'=>$p['image_ids'],'error'=>self::errorFor($r),'error_kind'=>$p['error_kind'] ?? null,
             'reference_count'=>(int)($p['reference_count'] ?? count($p['references'] ?? [])),'has_mask'=>!empty($p['has_mask'] ?? $p['mask'] ?? null),'parent_ids'=>$p['parent_ids'] ?? [],
             'parent_id'=>$p['parent_id'] ?? null,'operation'=>$p['operation'] ?? (empty($p['parent_ids']) ? 'generate' : 'edit'),
             'dismissed'=>!empty($p['dismissed']),'previews'=>(int)($r['preview'] ?? 0),
             'variation'=>self::variationInfo($p),'watched'=>!empty($r['worker_lock']),'cleaned'=>self::cleanedOf($p),
-            'typed'=>is_string($p['typed'] ?? null) ? $p['typed'] : null]
+            'typed'=>is_string($p['typed'] ?? null) ? $p['typed'] : null, 'cover_for'=>is_array($p['cover_for'] ?? null) ? $p['cover_for'] : null]
             + ['album'=>$album, 'apart'=>$album !== null && ($this->apart[$album] ??= $this->vault->keepsApart($album))]
             // A video or picture for the GPU worker: what it reports while making it (steps done, its own line about what it does).
             // Its inputs without their data: kind, role, moment, library id (pictures and videos) and a sound's name.
@@ -485,9 +512,13 @@ final class Jobs
     private static function errorFor(array $r): ?string
     {
         if ($r['status'] === 'uncertain' && empty($r['payload']['error']) && ($r['runner'] ?? null) !== null)
-            return ($r['payload']['kind'] ?? 'video') === 'image'
+            return ($r['payload']['kind'] ?? 'video') === '3d'
+                ? t('The GPU stopped answering while it made this 3D model: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
+                : (($r['payload']['kind'] ?? 'video') === 'audio'
+                ? t('The GPU stopped answering while it made this sound: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
+                : (($r['payload']['kind'] ?? 'video') === 'image'
                 ? t('The GPU stopped answering while it made this picture: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
-                : t('The GPU stopped answering while it made this video: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.');
+                : t('The GPU stopped answering while it made this video: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')));
         if ($r['status'] === 'uncertain' && empty($r['payload']['error'])) {
             // How long the process ran until its last sign of life, and what it was doing: a host limit stops it at
             // about the same time every time.
@@ -815,6 +846,7 @@ final class Jobs
                     + (is_string($p['typed'] ?? null) ? ['typed'=>$p['typed']] : []), $key, is_string($p['album'] ?? null) ? $p['album'] : null);
                 // It went into its album as it was saved (unless the album was deleted meanwhile).
                 $p['image_ids'][] = $item['id'];
+                if (count($p['image_ids']) === 1) $this->applyCover($p, $item['id'], $key);
                 // Checkpoint every output so a partial disk failure doesn't lose completed image IDs.
                 $this->savePayload($id, $p, $key);
             }
@@ -1033,6 +1065,8 @@ final class Jobs
     public function videoMedia(string $id, int $index, string $key): array
     {
         $m = $this->gpuJob($id, $key, ['running','uncertain'])['payload']['media'][$index] ?? null;
+        // A track a sound request starts from: the voice it clones, the song it remixes.
+        if (is_array($m) && $m['kind'] === 'audio' && is_string($m['id'] ?? null)) return $this->vault->audio($m['id'], $key);
         if (!is_array($m) || $m['kind'] !== 'video') throw new HttpError(404, t('Video not found.'));
         return $this->vault->video((string)$m['id'], $key);
     }
@@ -1066,6 +1100,13 @@ final class Jobs
     public function inputPicture(string $id, string $index, string $key): array
     {
         $job = $this->gpuJob($id, $key, ['running','uncertain']);
+        // A 3D model: the picture it starts from and its extra views, read from the library as they are now.
+        if (($job['payload']['kind'] ?? 'video') === '3d') {
+            $m = ctype_digit($index) ? ($job['payload']['media'][(int)$index] ?? null) : null;
+            if (!is_array($m) || ($m['kind'] ?? null) !== 'image') throw new HttpError(404, t('Image not found.'));
+            $item = $this->vault->image((string)$m['id'], $key, true);
+            return ['mime'=>(string)$item['mime'], 'bytes'=>$this->vault->bytes((string)$m['id'], 'full', $key, true)];
+        }
         if (($job['payload']['kind'] ?? 'video') !== 'image') throw new HttpError(404, t('Image not found.'));
         $p = $this->withInputs($job, $key)['payload'];
         $url = $index === 'mask' ? ($p['mask'] ?? null) : (ctype_digit($index) ? ($p['references'][(int)$index] ?? null) : null);
@@ -1077,7 +1118,7 @@ final class Jobs
      * The oldest request of the account that the worker can make ($engines: the models it runs; none: any), a video or
      * a picture, taken for it with the prompt and what it starts from. Null when there is none.
      */
-    public function claimGpu(array $engines, string $key): ?array
+    public function claimGpu(array $engines, string $key, ?int $vram = null): ?array
     {
         $this->markStale();
         $q = $this->vault->db->prepare("SELECT id FROM jobs WHERE user_id=? AND runner='gpu' AND status='queued' ORDER BY created, rowid LIMIT 20");
@@ -1085,12 +1126,45 @@ final class Jobs
         foreach ($ids as $id) {
             $job = $this->find((string)$id, $key); if (!$job) continue;
             if ($engines && !in_array($job['payload']['options']['engine'] ?? '', $engines, true)) continue;
+            // A voice or a song waits for a GPU that holds its model (and the quality asked for): the worker says how much
+            // memory it has, and a request for more stays in line for a larger GPU.
+            if ($vram !== null && ($job['payload']['kind'] ?? '') === 'audio' && ($e = $job['payload']['options']['engine'] ?? '') !== 'edit' && Audio::engine((string)$e) !== null
+                && Audio::needs((string)$e, $job['payload']['options']['quality'] ?? null)['min_mb'] > $vram) continue;
+            // So does a 3D model: a mesh needs an A100, a splat fits a T4.
+            if ($vram !== null && ($job['payload']['kind'] ?? '') === '3d' && Model3d::engine((string)($job['payload']['options']['engine'] ?? '')) !== null
+                && Model3d::needs((string)$job['payload']['options']['engine'])['min_mb'] > $vram) continue;
             $u = $this->vault->db->prepare("UPDATE jobs SET status='running',phase='claimed',progress=NULL,updated=:now,started=:now WHERE id=:id AND status='queued' AND runner='gpu'");
             $u->bindValue(':now', time(), \PDO::PARAM_INT); $u->bindValue(':id', $id); $u->execute();
             if ($u->rowCount() !== 1) continue;
             try { $job = $this->withInputs($job, $key); }
             catch (HttpError $e) { $this->endVideo((string)$id, $job['payload'], 'failed', $e->getMessage(), $key); continue; }
             $p = $job['payload'];
+            // A sound: the options in the form of its model (a song's lyrics and description put as the model reads them,
+            // kept for the details), and the tracks it starts from by their place in the list, to fetch with media.
+            if (($p['kind'] ?? 'video') === 'audio') {
+                // An edit (cut, fades, volume) is done with ffmpeg and needs no model.
+                $options = ($p['options']['engine'] ?? '') === 'edit' ? $p['options'] + ['prepared'=>[]] : Audio::prepare($p['options']);
+                $inputs = [];
+                foreach ($p['media'] ?? [] as $n => $m) {
+                    try { $track = $this->vault->audio((string)$m['id'], $key); }
+                    catch (HttpError) { $this->endVideo((string)$id, $p, 'failed', t('A track this request used is no longer in the library.'), $key); continue 2; }
+                    $inputs[] = ['kind'=>'audio', 'role'=>$m['role'], 'index'=>$n, 'size'=>(int)$track['size'], 'mime'=>(string)$track['mime'], 'duration'=>(float)$track['duration']]
+                        + ($m['role'] === 'voice' ? ['transcript'=>(string)($m['transcript'] ?? '')] : []);
+                }
+                $p['sent'] = $options['prepared']['shown'] ?? ($options['prepared']['text'] ?? null);
+                $this->savePayload((string)$id, $p, $key);
+                return ['id'=>(string)$id, 'kind'=>'audio', 'mode'=>$options['mode'], 'operation'=>$p['operation'] ?? null, 'options'=>$options, 'inputs'=>$inputs, 'created'=>(int)$job['created']];
+            }
+            // A 3D model: its options and the pictures it starts from, by their place in the list (role: front, then the
+            // extra views), to fetch with input. A picture trashed since is still sent; one deleted for good ends it.
+            if (($p['kind'] ?? 'video') === '3d') {
+                foreach ($p['media'] ?? [] as $m) {
+                    try { $this->vault->image((string)$m['id'], $key, true); }
+                    catch (HttpError) { $this->endVideo((string)$id, $p, 'failed', t('A picture this request used is no longer in the library.'), $key); continue 2; }
+                }
+                return ['id'=>(string)$id, 'kind'=>'3d', 'options'=>$p['options'], 'images'=>count($p['media'] ?? []),
+                    'roles'=>array_map(fn($m) => $m['role'], $p['media'] ?? []), 'created'=>(int)$job['created']];
+            }
             // A picture: the prompt as the model reads it (kept for the details) and how many pictures to fetch.
             if (($p['kind'] ?? 'video') === 'image') {
                 $prompt = GpuImages::prompt($p);
@@ -1143,7 +1217,8 @@ final class Jobs
     public function startVideoUpload(string $id, int $size, int $maxBytes, string $key): string
     {
         $job = $this->gpuJob($id, $key, ['running','uncertain']);
-        $upload = $this->vault->startUpload($size, ($job['payload']['kind'] ?? 'video') === 'image' ? self::MAX_GPU_PICTURE : $maxBytes);
+        $kind = $job['payload']['kind'] ?? 'video';
+        $upload = $this->vault->startUpload($size, match ($kind) { 'image' => self::MAX_GPU_PICTURE, 'audio' => Audio::MAX_BYTES, '3d' => Model3d::MAX_BYTES, default => $maxBytes });
         $job['payload']['upload'] = $upload;
         $this->savePayload($id, $job['payload'], $key); $this->phase($id, 'uploading');
         return $upload;
@@ -1168,6 +1243,8 @@ final class Jobs
         if ($job && $job['status'] === 'completed' && !empty($job['payload']['image_ids'])) return $this->publicJob($job);
         $job = $this->gpuJob($id, $key, ['running','uncertain','cancelling']);
         if (($job['payload']['kind'] ?? 'video') === 'image') return $this->finishPicture($id, $job, $upload, $info, $key);
+        if (($job['payload']['kind'] ?? 'video') === 'audio') return $this->finishTrack($id, $job, $upload, $info, $poster, $key);
+        if (($job['payload']['kind'] ?? 'video') === '3d') return $this->finishModel($id, $job, $upload, $info, $poster, $key);
         $p = $job['payload'];
         if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
         $title = $p['label'] ?? mb_substr(preg_replace('/\s+/u', ' ', $p['prompt']) ?? '', 0, 80);
@@ -1207,6 +1284,7 @@ final class Jobs
                 + (is_string($p['typed'] ?? null) ? ['typed'=>$p['typed']] : []), $key, is_string($p['album'] ?? null) ? $p['album'] : null);
         } catch (\RuntimeException $e) { throw new HttpError(422, t('The GPU sent an invalid picture.')); }
         $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
+        $this->applyCover($p, $item['id'], $key);
         $q = $this->vault->db->prepare("UPDATE jobs SET payload=CAST(? AS BLOB),status='completed',phase=NULL,progress=NULL,updated=? WHERE id=?");
         $q->execute([$this->sealPayload($id, $p, $key), time(), $id]);
         try { $this->vault->abortUpload($upload); } catch (\Throwable) { /* already gone */ }
@@ -1222,6 +1300,16 @@ final class Jobs
         $error = mb_substr(trim(preg_replace('/\s+/u', ' ', $error) ?? ''), 0, 600);
         $cancelled = $cancelled || $job['status'] === 'cancelling';
         $picture = ($job['payload']['kind'] ?? 'video') === 'image';
+        if (($job['payload']['kind'] ?? 'video') === '3d') {
+            $this->endVideo($id, $job['payload'], $cancelled ? 'cancelled' : 'failed', $cancelled ? t('Cancelled. The GPU stopped making the 3D model.')
+                : ($error === '' ? t('The GPU could not make the 3D model.') : t('The GPU could not make the 3D model: {error}', ['error'=>$error])), $key);
+            return $this->publicJob($this->find($id, $key));
+        }
+        if (($job['payload']['kind'] ?? 'video') === 'audio') {
+            $this->endVideo($id, $job['payload'], $cancelled ? 'cancelled' : 'failed', $cancelled ? t('Cancelled. The GPU stopped making the sound.')
+                : ($error === '' ? t('The GPU could not make the sound.') : t('The GPU could not make the sound: {error}', ['error'=>$error])), $key);
+            return $this->publicJob($this->find($id, $key));
+        }
         $this->endVideo($id, $job['payload'], $cancelled ? 'cancelled' : 'failed', $picture
             ? ($cancelled ? t('Cancelled. The GPU stopped making the picture.') : ($error === '' ? t('The GPU could not make the picture.') : t('The GPU could not make the picture: {error}', ['error'=>$error])))
             : ($cancelled ? t('Cancelled. The GPU stopped making the video.') : ($error === '' ? t('The GPU could not make the video.') : t('The GPU could not make the video: {error}', ['error'=>$error]))), $key);
@@ -1234,6 +1322,249 @@ final class Jobs
         unset($p['upload']); $p['error'] = $error;
         $q = $this->vault->db->prepare('UPDATE jobs SET payload=CAST(? AS BLOB),status=?,phase=NULL,progress=NULL,updated=? WHERE id=?');
         $q->execute([$this->sealPayload($id, $p, $key), $status, time(), $id]);
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 3D models (Model3d)
+    // -------------------------------------------------------------------------------------------------------------
+
+    /**
+     * A 3D model of a picture of the library for the GPU worker, waiting in line until it is on. $input: id, image_id (the
+     * picture: one whole object or character is best), engine, quality, seed, views (the extra views Pixal3D takes, by
+     * role: left, back, right, each a picture of the library), label, album.
+     * @return list<array> the request, as create() returns its jobs
+     */
+    public function create3d(array $input, string $key): array
+    {
+        $id = (string)($input['id'] ?? ''); Vault::validId($id);
+        $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+        $front = $this->vault->still((string)($input['image_id'] ?? ''), $key);
+        $media = [['kind'=>'image', 'role'=>'front', 'id'=>$front['id']]];
+        $views = is_array($input['views'] ?? null) ? $input['views'] : [];
+        foreach (Model3d::VIEWS as $role) {
+            if (!is_string($views[$role] ?? null) || $views[$role] === '') continue;
+            $media[] = ['kind'=>'image', 'role'=>$role, 'id'=>$this->vault->still($views[$role], $key)['id']];
+        }
+        if (array_diff(array_keys(array_filter($views, fn($v) => $v !== null && $v !== '')), Model3d::VIEWS)) throw new HttpError(422, t('The extra views are left, back and right.'));
+        $options = Model3d::options($input, array_map(fn($m) => $m['role'], array_slice($media, 1)));
+        $label = trim(preg_replace('/\s+/u', ' ', (string)($input['label'] ?? '')) ?? '');
+        $payload = ['kind'=>'3d','prompt'=>'','options'=>$options,'references'=>[],'media'=>$media,'roles'=>array_map(fn($m) => $m['role'], $media),
+            'parent_ids'=>array_values(array_unique(array_map(fn($m) => $m['id'], $media))),'mask'=>null,'parent_id'=>null,'operation'=>'3d',
+            'label'=>$label === '' ? null : mb_substr($label, 0, 200),'title'=>Model3d::title($options, (string)($front['title'] ?? '')),'image_ids'=>[],'error'=>null];
+        if (isset($input['album']) && $input['album'] !== null && $input['album'] !== '') {
+            Vault::validId((string)$input['album']);
+            if ($this->vault->albumOrigin((string)$input['album'], $key) === null) throw new HttpError(404, t('Album not found.'));
+            $payload['album'] = (string)$input['album'];
+        }
+        $this->insert($id, $payload, $key, 'gpu');
+        return [$this->publicJob($this->find($id, $key))];
+    }
+
+    /**
+     * The 3D file is complete on the server: it becomes a library item with its cover ($poster: a render of the splat,
+     * or the cut-out picture the mesh was made from) and what the worker counted in it ($info: faces and vertices of a
+     * mesh, gaussians of a splat, seed, took, gpu).
+     */
+    private function finishModel(string $id, array $job, string $upload, array $info, string $poster, string $key): array
+    {
+        $p = $job['payload'];
+        if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
+        $o = $p['options'];
+        $seed = is_int($info['seed'] ?? null) ? $info['seed'] : null;
+        $made = array_filter(['seed'=>$seed, 'seconds'=>is_int($info['took'] ?? null) ? $info['took'] : null, 'gpu'=>is_string($info['gpu'] ?? null) ? mb_substr($info['gpu'], 0, 80) : null], fn($v) => $v !== null);
+        $title = $p['label'] ?? ($p['title'] ?? Model3d::title($o));
+        $item = $this->vault->finishModel($upload, array_intersect_key($info, array_flip(['faces', 'vertices', 'gaussians'])), $poster === '' ? null : $poster, $key,
+            ['title'=>$title, 'prompt'=>'', 'original_prompt'=>'', 'options'=>['seed'=>$seed] + $o, 'parent_ids'=>$p['parent_ids'] ?? [], 'operation'=>'3d',
+             'label'=>$p['label'] ?? null, 'job_id'=>$id, 'generated'=>true, 'seed'=>$seed, 'engine'=>$o['engine'], 'made'=>$made,
+             'source_image'=>$p['media'][0]['id'] ?? null, 'views'=>array_values(array_filter(array_map(fn($m) => $m['role'] !== 'front' ? ['role'=>$m['role'], 'id'=>$m['id']] : null, $p['media'] ?? [])))],
+            is_string($p['album'] ?? null) ? $p['album'] : null);
+        $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
+        $q = $this->vault->db->prepare("UPDATE jobs SET payload=CAST(? AS BLOB),status='completed',phase=NULL,progress=NULL,updated=? WHERE id=?");
+        $q->execute([$this->sealPayload($id, $p, $key), time(), $id]);
+        return $this->publicJob($this->find($id, $key));
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // Sounds (the Audio section)
+    // -------------------------------------------------------------------------------------------------------------
+
+    /**
+     * A voice or a song for the GPU worker (Audio), waiting in line until it is on. $input: id, mode (voice or music),
+     * engine and the options of its kind (Audio::options); voice_id (a track to clone, with transcript, its words, and
+     * consent), source_id (the track a remix or a new style starts from), parent_id (the track this one is a new
+     * version of), label, album (a music album it joins).
+     * @return list<array> the request, as create() returns its jobs
+     */
+    public function createAudio(array $input, string $key): array
+    {
+        $id = (string)($input['id'] ?? ''); Vault::validId($id);
+        $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+        $media = []; $parents = [];
+        if (isset($input['voice_id']) && $input['voice_id'] !== '' && $input['voice_id'] !== null) {
+            $voice = $this->vault->audio((string)$input['voice_id'], $key);
+            if ($voice['deleted'] !== null) throw new HttpError(404, t('Sound not found.'));
+            if ((float)$voice['duration'] < 2) throw new HttpError(422, t('Use a reference voice of at least 2 seconds (10 to 30 is best).'));
+            $engine = Audio::engine((string)($input['engine'] ?? ''));
+            $transcript = Audio::text($input['transcript'] ?? ($voice['transcript'] ?? ''), Audio::MAX_TEXT);
+            if (($engine['transcript'] ?? false) && $transcript === '') throw new HttpError(422, t('{model} needs the words the reference voice says: write its transcript.', ['model'=>$engine['label']]));
+            $media[] = ['kind'=>'audio', 'role'=>'voice', 'id'=>$voice['id'], 'duration'=>(float)$voice['duration'], 'name'=>(string)($voice['title'] ?? ''), 'transcript'=>$transcript];
+            // The words of the reference are kept with it, so the next clone of the same voice has them.
+            if ($transcript !== '' && $transcript !== (string)($voice['transcript'] ?? '')) $this->vault->updateAudio($voice['id'], null, $transcript, $key);
+        }
+        if (isset($input['source_id']) && $input['source_id'] !== '' && $input['source_id'] !== null) {
+            $source = $this->vault->audio((string)$input['source_id'], $key);
+            if ($source['deleted'] !== null) throw new HttpError(404, t('Sound not found.'));
+            $media[] = ['kind'=>'audio', 'role'=>'source', 'id'=>$source['id'], 'duration'=>(float)$source['duration'], 'name'=>(string)($source['title'] ?? '')];
+            $parents[] = $source['id'];
+        }
+        $options = Audio::options($input, $media);
+        $parent = null;
+        if (isset($input['parent_id']) && $input['parent_id'] !== '' && $input['parent_id'] !== null) {
+            $parent = $this->vault->audio((string)$input['parent_id'], $key)['id'];
+            $parents[] = $parent;
+        }
+        $op = $options['op'] ?? null;
+        // A remix or a new style is a version of the track it comes from; a new version, of the one it changes.
+        if (in_array($op, ['remix', 'restyle'], true)) $parent = $media[array_key_last($media)]['id'];
+        $operation = in_array($op, ['remix', 'restyle'], true) ? $op : ($parent !== null ? 'version' : ($options['mode'] === 'voice' ? 'speech' : 'music'));
+        if ($operation === 'music' || $operation === 'speech') { if (($options['op'] ?? null) === 'version') $options['op'] = 'new'; }
+        $label = trim(preg_replace('/\s+/u', ' ', (string)($input['label'] ?? '')) ?? '');
+        $prompt = $options['mode'] === 'voice' ? $options['text'] : trim($options['song']['style']."\n".$options['song']['lyrics']);
+        $payload = ['kind'=>'audio','prompt'=>mb_substr($prompt, 0, 32000),'options'=>$options,'references'=>[],'media'=>$media,'roles'=>array_map(fn($m) => $m['role'], $media),
+            'parent_ids'=>array_values(array_unique($parents)),'mask'=>null,'parent_id'=>$parent,'operation'=>$operation,'label'=>$label === '' ? null : mb_substr($label, 0, 200),
+            'image_ids'=>[],'error'=>null];
+        if (isset($input['album']) && $input['album'] !== null && $input['album'] !== '') {
+            Vault::validId((string)$input['album']);
+            if (($this->vault->albumOrigin((string)$input['album'], $key)['kind'] ?? null) !== 'music') throw new HttpError(422, t('Choose a music album.'));
+            $payload['album'] = (string)$input['album'];
+        }
+        $this->insert($id, $payload, $key, 'gpu');
+        return [$this->publicJob($this->find($id, $key))];
+    }
+
+    /**
+     * The sound is complete on the server: it becomes a track with what it was made from ($info: duration, sample_rate,
+     * channels, seed, took, gpu; $poster: the waveform the worker drew, or empty for a plain cover). A voice keeps the
+     * words it says (without the model's marks), so it can be cloned in turn.
+     */
+    private function finishTrack(string $id, array $job, string $upload, array $info, string $poster, string $key): array
+    {
+        $p = $job['payload'];
+        if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
+        $o = $p['options'];
+        if (($o['engine'] ?? '') === 'edit') return $this->finishEdit($id, $p, $upload, $info, $key);
+        $seed = is_int($info['seed'] ?? null) ? $info['seed'] : null;
+        $made = array_filter(['seed'=>$seed, 'seconds'=>is_int($info['took'] ?? null) ? $info['took'] : null, 'gpu'=>is_string($info['gpu'] ?? null) ? mb_substr($info['gpu'], 0, 80) : null], fn($v) => $v !== null);
+        $title = $p['label'] ?? Audio::title($o);
+        $voice = array_values(array_filter($p['media'] ?? [], fn($m) => $m['role'] === 'voice'))[0] ?? null;
+        $transcript = $o['mode'] === 'voice' ? trim(preg_replace('/<\|[^|]*\|>|\[[^\]\n]{1,40}\]|\A\([^)]{0,400}\)/u', '', $o['text']) ?? '') : null;
+        // A version keeps the cover chosen for the track it comes from; otherwise the worker's waveform, or a plain one.
+        [$cover, $coverImage] = [null, null];
+        if (is_string($p['parent_id'] ?? null)) { try { [$cover, $coverImage] = $this->vault->coverOf($this->vault->audio($p['parent_id'], $key), $key); } catch (HttpError) {} }
+        $item = $this->vault->finishAudio($upload, ['name'=>$title] + array_intersect_key($info, array_flip(['duration', 'sample_rate', 'channels'])), $poster === '' ? null : $poster, $key,
+            ['title'=>$title, 'prompt'=>$p['prompt'], 'original_prompt'=>$p['prompt'], 'options'=>['seed'=>$seed] + $o, 'parent_ids'=>$p['parent_ids'] ?? [], 'parent_id'=>$p['parent_id'] ?? null,
+             'operation'=>$p['operation'] ?? null, 'label'=>$p['label'] ?? null, 'job_id'=>$id, 'generated'=>true, 'seed'=>$seed, 'engine'=>$o['engine'], 'mode'=>$o['mode'], 'made'=>$made,
+             'sent'=>is_string($p['sent'] ?? null) ? $p['sent'] : null, 'cover_image'=>$coverImage] + ($transcript !== null ? ['transcript'=>$transcript] : []) + ($voice !== null ? ['voice_of'=>$voice['id']] : []),
+            is_string($p['album'] ?? null) ? $p['album'] : null, $cover);
+        $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
+        $q = $this->vault->db->prepare("UPDATE jobs SET payload=CAST(? AS BLOB),status='completed',phase=NULL,progress=NULL,updated=? WHERE id=?");
+        $q->execute([$this->sealPayload($id, $p, $key), time(), $id]);
+        return $this->publicJob($this->find($id, $key));
+    }
+
+    /** The ways an edit changes a track, as the page's editor offers them (audio.js editSound). */
+    public const EDIT_CUTS = ['none', 'keep', 'remove'];
+
+    /**
+     * An edit of a track made by the GPU worker with ffmpeg (no model), for clients without the page's editor (MCP): a
+     * stretch kept or cut out (cut, start, end in seconds), fades at the start and end (fade_in, fade_out), the volume
+     * (gain_db) or normalized to the loudest it can be without distorting (normalize). The result is a new version of
+     * the track, like the page's editor makes. $input: id, track_id, edit, label.
+     * @return list<array> the request, as create() returns its jobs
+     */
+    public function createAudioEdit(array $input, string $key): array
+    {
+        $id = (string)($input['id'] ?? ''); Vault::validId($id);
+        $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+        $track = $this->vault->audio((string)($input['track_id'] ?? ''), $key);
+        if ($track['deleted'] !== null) throw new HttpError(404, t('Sound not found.'));
+        $e = is_array($input['edit'] ?? null) ? $input['edit'] : [];
+        $duration = (float)$track['duration'];
+        $number = static function (string $name, float $min, float $max, float $default) use ($e): float {
+            $v = $e[$name] ?? $default;
+            if (!is_int($v) && !is_float($v) || $v < $min || $v > $max) throw new HttpError(422, t('{name} must be a number from {min} to {max}.', ['name'=>$name, 'min'=>I18n::number($min), 'max'=>I18n::number($max)]));
+            return round((float)$v, 3);
+        };
+        $cut = (string)($e['cut'] ?? 'none');
+        if (!in_array($cut, self::EDIT_CUTS, true)) throw new HttpError(422, t('cut must be none, keep or remove.'));
+        $edit = ['cut'=>$cut, 'start'=>0.0, 'end'=>$duration, 'fade_in'=>$number('fade_in', 0, 20, 0), 'fade_out'=>$number('fade_out', 0, 20, 0),
+            'gain_db'=>$number('gain_db', -24, 24, 0), 'normalize'=>($e['normalize'] ?? false) === true];
+        if ($cut !== 'none') {
+            $edit['start'] = $number('start', 0, $duration, 0); $edit['end'] = $number('end', 0, $duration, $duration);
+            if ($edit['end'] - $edit['start'] < 0.05) throw new HttpError(422, t('The stretch must end after it starts.'));
+            if ($cut === 'remove' && $edit['start'] <= 0 && $edit['end'] >= $duration) throw new HttpError(422, t('Cutting out the whole track leaves nothing.'));
+        }
+        if ($cut === 'none' && !$edit['fade_in'] && !$edit['fade_out'] && !$edit['gain_db'] && !$edit['normalize']) throw new HttpError(422, t('Change something first: a stretch, a fade or the volume.'));
+        if ($edit['normalize']) $edit['gain_db'] = 0.0;
+        $clock = static fn(float $s) => sprintf('%d:%02d', intdiv((int)floor($s), 60), (int)floor($s) % 60);
+        $parts = [];
+        if ($cut === 'keep') $parts[] = t('Cut to {from}–{to}', ['from'=>$clock($edit['start']), 'to'=>$clock($edit['end'])]);
+        if ($cut === 'remove') $parts[] = t('{from}–{to} cut out', ['from'=>$clock($edit['start']), 'to'=>$clock($edit['end'])]);
+        if ($edit['fade_in'] > 0) $parts[] = t('fade in {n} s', ['n'=>I18n::number($edit['fade_in'])]);
+        if ($edit['fade_out'] > 0) $parts[] = t('fade out {n} s', ['n'=>I18n::number($edit['fade_out'])]);
+        if ($edit['normalize']) $parts[] = t('normalized'); elseif ($edit['gain_db']) $parts[] = t('volume {db} dB', ['db'=>($edit['gain_db'] > 0 ? '+' : '').I18n::number($edit['gain_db'])]);
+        $label = trim(preg_replace('/\s+/u', ' ', (string)($input['label'] ?? '')) ?? '');
+        if ($label === '') { $label = implode(', ', $parts); $label = mb_strtoupper(mb_substr($label, 0, 1)).mb_substr($label, 1); }
+        $extension = Audio::extension((string)$track['mime']);
+        $options = ['mode'=>in_array($track['mode'] ?? null, Audio::MODES, true) ? $track['mode'] : 'music', 'engine'=>'edit', 'seed'=>null, 'language'=>'auto',
+            'format'=>in_array($extension, Audio::FORMATS, true) ? $extension : 'wav', 'edit'=>$edit, 'title'=>(string)($track['title'] ?? '')];
+        $payload = ['kind'=>'audio','prompt'=>'','options'=>$options,'references'=>[],'media'=>[['kind'=>'audio','role'=>'source','id'=>$track['id'],'duration'=>$duration,'name'=>(string)($track['title'] ?? '')]],
+            'roles'=>['source'],'parent_ids'=>[$track['id']],'mask'=>null,'parent_id'=>$track['id'],'operation'=>'edit','label'=>mb_substr($label, 0, 200),'image_ids'=>[],'error'=>null];
+        $this->insert($id, $payload, $key, 'gpu');
+        return [$this->publicJob($this->find($id, $key))];
+    }
+
+    /** An edit made by the worker becomes a version of its track: what the track was made from, its cover and title stay. */
+    private function finishEdit(string $id, array $p, string $upload, array $info, string $key): array
+    {
+        $parent = $this->vault->audio((string)$p['parent_id'], $key);
+        // The same song: it keeps its track's cover, chosen or drawn.
+        [$cover, $coverImage] = $this->vault->coverOf($parent, $key);
+        if ($cover === null) { try { $cover = $this->vault->bytes($parent['id'], 'full', $key, true); } catch (HttpError) {} }
+        $made = array_filter(['seconds'=>is_int($info['took'] ?? null) ? $info['took'] : null, 'gpu'=>is_string($info['gpu'] ?? null) ? mb_substr($info['gpu'], 0, 80) : null], fn($v) => $v !== null);
+        $title = (string)($parent['title'] ?? '') !== '' ? (string)$parent['title'] : t('Sound');
+        $item = $this->vault->finishAudio($upload, ['name'=>$title] + array_intersect_key($info, array_flip(['duration', 'sample_rate', 'channels'])), null, $key,
+            ['title'=>$title, 'prompt'=>(string)($parent['prompt'] ?? ''), 'original_prompt'=>(string)($parent['prompt'] ?? ''), 'options'=>$parent['options'] ?? null, 'engine'=>$parent['engine'] ?? null,
+             'mode'=>$parent['mode'] ?? null, 'sent'=>$parent['sent'] ?? null, 'voice_of'=>$parent['voice_of'] ?? null, 'parent_ids'=>[$parent['id']], 'parent_id'=>$parent['id'],
+             'operation'=>'edit', 'label'=>$p['label'] ?? null, 'job_id'=>$id, 'made'=>$made, 'cover_image'=>$coverImage],
+            null, $cover);
+        $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
+        $q = $this->vault->db->prepare("UPDATE jobs SET payload=CAST(? AS BLOB),status='completed',phase=NULL,progress=NULL,updated=? WHERE id=?");
+        $q->execute([$this->sealPayload($id, $p, $key), time(), $id]);
+        return $this->publicJob($this->find($id, $key));
+    }
+
+    /** What a cover request makes the cover of: a track (['track'=>id]) or a music album (['album'=>id]). */
+    private function coverTarget(mixed $for, string $key): array
+    {
+        if (is_array($for) && is_string($for['track'] ?? null)) return ['track'=>$this->vault->audio($for['track'], $key)['id']];
+        if (is_array($for) && is_string($for['album'] ?? null)) {
+            if (($this->vault->albumOrigin($for['album'], $key)['kind'] ?? null) !== 'music') throw new HttpError(422, t('Choose a music album.'));
+            return ['album'=>$for['album']];
+        }
+        throw new HttpError(422, t('Choose the track or the album the cover is for.'));
+    }
+
+    /** The first picture of a cover request becomes the cover of its track or album (unless that is gone meanwhile). */
+    private function applyCover(array $p, string $imageId, string $key): void
+    {
+        $for = $p['cover_for'] ?? null;
+        if (!is_array($for)) return;
+        try {
+            if (isset($for['track'])) $this->vault->setAudioCover((string)$for['track'], $imageId, $key);
+            elseif (isset($for['album'])) $this->vault->setAlbumArt((string)$for['album'], $imageId, $key);
+        } catch (HttpError) { /* the track or the album went away: the picture stays in the covers' album */ }
+        catch (\Throwable $e) { logFailure($e); }
     }
 
     /** Updates the payload without touching the status, so a pending cancellation is preserved. */

@@ -184,6 +184,23 @@ TXT;
         return ['prompt'=>$prompt, 'provider'=>$provider, 'model'=>$model, 'cost'=>$cost];
     }
 
+    /**
+     * One call to the provider with other instructions (the lyric helper, MusicPrompt), kept with the account's spending
+     * as $kind. @return array{0:string,1:string,2:float} the answer's text, the model and the cost
+     */
+    public function ask(string $provider, string $instructions, string $text, string $key, string $kind): array
+    {
+        if (!in_array($provider, $this->providers($key), true)) throw new HttpError(422, t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.'));
+        [$out, $model, $usage, $cost] = match ($provider) {
+            'claude' => $this->claude($text, [], $key, $instructions),
+            'gemini' => $this->gemini($text, [], $key, $instructions),
+            default => $this->gpt($text, [], $key, $instructions),
+        };
+        try { $this->vault->recordSpend(bin2hex(random_bytes(16)), [['model'=>$model, 'usage'=>$usage, 'kind'=>$kind, 'cost'=>$cost]], $key); }
+        catch (\Throwable $e) { logFailure($e); }
+        return [$out, $model, $cost];
+    }
+
     /** A small JPEG or PNG of a picture of the request: from the library by id, or sent from the device as a data URL. */
     private function picture(array $i, string $key): array
     {
@@ -193,12 +210,12 @@ TXT;
         return ['mime'=>$m[1], 'data'=>$m[2]];
     }
 
-    private function claude(string $text, array $pictures, string $key): array
+    private function claude(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
     {
         $model = self::MODELS['claude'];
         $content = array_map(fn($p) => ['type'=>'image', 'source'=>['type'=>'base64', 'media_type'=>$p['mime'], 'data'=>$p['data']]], $pictures);
         $content[] = ['type'=>'text', 'text'=>$text];
-        $body = ['model'=>$model, 'max_tokens'=>16000, 'system'=>self::INSTRUCTIONS, 'messages'=>[['role'=>'user', 'content'=>$content]],
+        $body = ['model'=>$model, 'max_tokens'=>16000, 'system'=>$instructions, 'messages'=>[['role'=>'user', 'content'=>$content]],
             'thinking'=>['type'=>'adaptive'], 'output_config'=>['effort'=>'medium']];
         $answer = (new Claude($this->vault->claudeKey($key), 110, $this->claudeTransport))->send($body, fn() => null, fn() => false);
         $out = '';
@@ -207,12 +224,12 @@ TXT;
         return [$out, $used, $answer['usage'], Claude::cost(isset(Claude::MODELS[$used]) ? $used : $model, $answer['usage'])];
     }
 
-    private function gpt(string $text, array $pictures, string $key): array
+    private function gpt(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
     {
         $model = self::MODELS['gpt'];
         $content = array_map(fn($p) => ['type'=>'input_image', 'image_url'=>'data:'.$p['mime'].';base64,'.$p['data']], $pictures);
         $content[] = ['type'=>'input_text', 'text'=>$text];
-        $body = ['model'=>$model, 'store'=>false, 'reasoning'=>['effort'=>'medium'], 'max_output_tokens'=>16000, 'instructions'=>self::INSTRUCTIONS,
+        $body = ['model'=>$model, 'store'=>false, 'reasoning'=>['effort'=>'medium'], 'max_output_tokens'=>16000, 'instructions'=>$instructions,
             'input'=>[['role'=>'user', 'content'=>$content]]];
         $answer = (new Gpt($this->vault->apiKey($key), 110, $this->gptTransport))->send($body, fn() => null, fn() => false);
         $out = '';
@@ -223,11 +240,11 @@ TXT;
         return [$out, $model, is_array($usage) ? $usage : [], Gpt::cost($model, is_array($usage) ? $usage : [])];
     }
 
-    private function gemini(string $text, array $pictures, string $key): array
+    private function gemini(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
     {
         $model = self::MODELS['gemini'];
         $content = array_merge([['type'=>'text', 'text'=>$text]], array_map(fn($p) => ['type'=>'image', 'mime_type'=>$p['mime'], 'data'=>$p['data']], $pictures));
-        $body = ['model'=>$model, 'store'=>false, 'system_instruction'=>self::INSTRUCTIONS, 'input'=>[['type'=>'user_input', 'content'=>$content]], 'safety_settings'=>Gemini::safety(),
+        $body = ['model'=>$model, 'store'=>false, 'system_instruction'=>$instructions, 'input'=>[['type'=>'user_input', 'content'=>$content]], 'safety_settings'=>Gemini::safety(),
             'generation_config'=>['thinking_level'=>Gemini::thinking('medium', $model), 'max_output_tokens'=>16000]];
         $json = Gemini::call($this->vault->geminiKey($key), $body, 110, $this->geminiTransport);
         $out = '';

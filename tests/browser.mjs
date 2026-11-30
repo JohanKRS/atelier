@@ -884,7 +884,15 @@ await page.locator('#history-kind button[data-kind="writer"]').click();
 await page.locator('#history-foot').getByText('Nada encontrado').waitFor();
 await page.locator('#history-kind button[data-kind="all"]').click();
 await page.locator('#history-search').fill('');
-await page.waitForFunction(() => document.querySelectorAll('#requests-list .request').length > 1 && document.querySelector('#history-foot').textContent.includes('Fim do histórico'));
+// The whole history, page by page (the GPU checks before this leave more than one page of requests).
+await page.waitForFunction(() => document.querySelectorAll('#requests-list .request').length > 1 && /Fim do histórico|Carregar mais/.test(document.querySelector('#history-foot').textContent));
+for (let page_ = 0; page_ < 10 && await page.locator('#history-foot').getByRole('button', { name: 'Carregar mais' }).count(); page_++) {
+  const shown = await page.locator('#requests-list .request').count();
+  // Seen, the end of the list loads the next page by itself; the button is for when it isn't.
+  await page.evaluate(() => { const foot = document.querySelector('#history-foot'); foot.scrollIntoView(); foot.querySelector('button')?.click(); });
+  await page.waitForFunction(n => document.querySelectorAll('#requests-list .request').length > n && !/Carregando/.test(document.querySelector('#history-foot').textContent), shown);
+}
+await page.locator('#history-foot').getByText('Fim do histórico').waitFor();
 await page.locator('#requests-dialog [data-close]').click();
 // The × dismisses at once.
 await generate('Isto também vai FALHAR');
@@ -1227,6 +1235,22 @@ assert.equal(await page.locator('#video-fps-hint').textContent(), 'Lido do arqui
 await page.waitForFunction(() => /^#v\/[0-9a-f]{32}$/.test(location.hash), null, { timeout: 20000 });
 const videoId = await page.evaluate(() => location.hash.slice(3));
 assert.equal(await page.locator('#edit-panel').isHidden(), true, 'a video has no edit panel');
+// The video's page is laid out as an image's: the tools of the frame in the same grid as an image's edit tools, then the
+// prompt (here, where it came from), its buttons and the details, whose first rows are an image's, with the file's size.
+assert.equal(await page.locator('#video-panel .frame-actions .tool').count(), 6);
+await page.waitForFunction(() => [...document.querySelectorAll('#video-details dt')].map(dt => dt.textContent).slice(0, 4).join() === 'Tipo,Tamanho,Criado,Arquivo', null, { timeout: 20000 });
+assert.match(await page.locator('#video-details').innerText(), /Arquivo\s+MP4 · \d+ KB/);
+assert.equal(await page.locator('#video-info-prompt').textContent(), 'Vídeo importado do computador.');
+assert.deepEqual([await page.locator('#video-reuse').isHidden(), await page.locator('#video-from').isVisible()], [true, true]);
+// The versions column is an image's too: its title, the Árvore/Cronológico switch and the video as v1, the frames under it.
+await page.waitForFunction(id => document.querySelector('#versions-title').textContent === 'Versões' && document.querySelector('#versions-list .vnode.current')?.dataset.id === id, videoId);
+assert.equal(await page.locator('[data-versions="tree"]').isVisible(), true);
+// The video takes the place an image takes, centered in the stage, and its controls float in the margin under it.
+const videoPlace = await page.evaluate(() => {
+  const box = s => document.querySelector(s).getBoundingClientRect(), stage = box('#stage'), frame = box('#stage-frame'), bar = box('#video-bar');
+  return { center: Math.abs((frame.top + frame.bottom) / 2 - (stage.top + stage.bottom) / 2), gap: bar.top - frame.bottom, inside: bar.bottom <= stage.bottom && bar.left >= stage.left && bar.right <= stage.right };
+});
+assert.ok(videoPlace.center <= 1 && videoPlace.gap >= 4 && videoPlace.inside, `the video where an image would be (${JSON.stringify(videoPlace)})`);
 for (let i = 0; i < 7; i++) await page.keyboard.press('Period');
 await frameShown(8);
 await page.keyboard.press('Shift+Period');
@@ -1489,11 +1513,17 @@ assert.equal(await page.locator('#stack-bar').isVisible(), true);
 assert.match(await page.locator('#stack-note').textContent(), /3 itens/);
 assert.equal(await page.locator('#versions-list .tree > ol').count(), 3, 'each image of the stack is a tree of its own');
 await shot('stack-viewer.png');
-// The video of the stack: its items show above its frames, and ↑ and ↓ go through them.
+// The video of the stack: the same column as for its images (the stack as a tree, the same bars under it), with the
+// video's frames between them; ↑ and ↓ go through the stack in the order of the list.
+const stackColumn = () => page.evaluate(() => [...document.querySelectorAll('#versions-aside > :not([hidden])')].filter(el => el.offsetParent)
+  .map(el => el.id || el.className).join());
+const imageColumn = await stackColumn();
 await page.locator(`#versions-list button.vnode[data-id="${videoId}"]`).click();
 await page.locator('#viewer[open][data-kind=video]').waitFor();
-await page.waitForFunction(() => !document.querySelector('#stack-list').hidden && document.querySelectorAll('#stack-list button.vnode').length === 3);
-assert.equal(await page.locator('#stack-list .vnode.current').getAttribute('data-id'), videoId);
+await page.waitForFunction(() => document.querySelector('#versions-title').textContent === 'Pilha' && document.querySelectorAll('#versions-list button.vnode').length === 3);
+assert.equal(await page.locator('#versions-list .vnode.current').getAttribute('data-id'), videoId);
+assert.equal(await page.locator('#versions-list .tree > ol').count(), 3, 'the video sees the stack as its images do');
+assert.equal(await stackColumn(), imageColumn.replace('versions-list,', 'versions-list,frames-part,'), 'the same column, with the frames added');
 await page.keyboard.press('ArrowDown');
 await page.locator('#viewer[open]:not([data-kind=video])').waitFor({ timeout: 10000 });
 // Ocultar in the viewer: grouped, the whole stack goes, and the viewer goes on to the next item of the library.
@@ -1757,6 +1787,92 @@ await imageTiles.first().waitFor();
 assert.equal(await galleryTotal(), ownImages, 'the first library is unchanged');
 assert.equal(await cleanBeforeValue(), 'forte', 'each account gets its own choice back');
 assert.deepEqual(await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('imagegen.prefs.v1')).clean.by).sort()), ['forte', 'off']);
+
+// Editing users (Settings › Users): "trabalho" becomes an administrator with a new password, takes the role away from
+// "dono", gives it back and gives up its own, and nothing of either library is lost. There is always an administrator.
+const userRow = name => page.locator('#users-list .user-row').filter({ has: page.getByRole('button', { name: `Editar ${name}`, exact: true }) });
+const signInWith = async (name, password) => {
+  await page.locator('#lock').click(); await page.locator('#gate').waitFor();
+  await page.locator('#auth-name').fill(name); await page.locator('#auth-password').fill(password);
+  await page.locator('#auth-submit').click(); await page.locator('#application').waitFor();
+};
+const openUsers = async () => {
+  await page.locator('#settings-open').click();
+  await page.locator('.settings-tab[data-pane=users]').click();
+  await userRow('trabalho').waitFor();
+};
+const editUser = async name => { await userRow(name).getByRole('button', { name: `Editar ${name}`, exact: true }).click(); const form = userRow(name).locator('.user-edit'); await form.waitFor(); return form; };
+await openUsers();
+let editor = await editUser('dono');
+assert.equal(await editor.locator('.user-edit-admin').isDisabled(), true, 'the only administrator cannot give up the role');
+assert.match(await editor.textContent(), /dono é o único administrador/);
+assert.match(await editor.textContent(), /Para trocar a sua própria senha, use Nome e senha/);
+await editor.getByRole('button', { name: 'Cancelar' }).click();
+editor = await editUser('trabalho');
+assert.equal(await editor.locator('.user-edit-current').isVisible(), false, 'the password to confirm shows only when needed');
+await editor.locator('.user-edit-admin').check({ force: true });
+await editor.locator('.user-edit-current').waitFor();
+await editor.locator('.user-edit-password').fill('work-new-password-long');
+await editor.locator('.user-edit-confirm').fill('work-new-password-long');
+await editor.locator('.user-edit-current').fill(process.env.TEST_PASSWORD);
+assert.equal(await noOverflow(), true);
+await page.waitForTimeout(300); // the switch's own animation
+await shot('settings-user-edit.png');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('trabalho agora é administrador. Senha nova salva para trabalho.');
+await userRow('trabalho').locator('.pill', { hasText: 'Administrador' }).waitFor();
+assert.equal(await userRow('trabalho').locator('.user-edit').isVisible(), false);
+await page.locator('#settings-dialog [data-close]').click();
+// The new password opens the same library (its MCP token too), and the new administrator takes the role from "dono".
+await signInWith('trabalho', 'work-new-password-long');
+assert.equal(await galleryTotal(), 0);
+const stillListed = await context.request.post(connector, { headers: { Accept: 'application/json, text/event-stream' }, data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_images', arguments: {} } } });
+assert.equal(JSON.parse((await stillListed.json()).result.content[0].text).total, 0, 'the MCP token still opens the library after the new password');
+await page.locator('#settings-open').click();
+await page.locator('.settings-tab[data-pane=account]').click();
+assert.equal(await page.locator('#recovery-on').isChecked(), true, 'password recovery is on by default');
+assert.equal(await page.locator('#recovery-status').textContent(), 'Ligado: um administrador pode lhe dar uma senha nova.');
+await page.locator('#recovery-card').scrollIntoViewIfNeeded();
+await shot('settings-recovery.png');
+await page.locator('.settings-tab[data-pane=users]').click();
+await userRow('dono').waitFor();
+editor = await editUser('dono');
+await editor.locator('.user-edit-admin').uncheck({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('dono não é mais administrador.');
+await page.waitForFunction(() => [...document.querySelectorAll('#users-list .user-row')].length === 2 && [...document.querySelectorAll('#users-list .pill')].length === 1);
+assert.equal(await userRow('trabalho').locator('.pill').count(), 1);
+await shot('settings-users-swapped.png');
+await page.locator('#settings-dialog [data-close]').click();
+await signInWith('dono', process.env.TEST_PASSWORD);
+await imageTiles.first().waitFor();
+assert.equal(await galleryTotal(), ownImages, 'without the role, the library is the same');
+assert.equal(await cleanBeforeValue(), 'forte');
+await page.locator('#settings-open').click();
+assert.equal(await page.locator('#settings-tab-users').isHidden(), true, 'and the users are managed by the other administrator now');
+await page.locator('#settings-dialog [data-close]').click();
+// Back as it was: "trabalho" gives the role back to "dono" and then gives up its own.
+await signInWith('trabalho', 'work-new-password-long');
+await openUsers();
+editor = await editUser('dono');
+await editor.locator('.user-edit-admin').check({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('dono agora é administrador.');
+editor = await editUser('trabalho');
+await editor.locator('.user-edit-admin').uncheck({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await page.locator('#confirm-dialog[open]').waitFor();
+assert.equal(await page.locator('#confirm-title').textContent(), 'Deixar de ser administrador?');
+await page.locator('#confirm-yes').click();
+await toastSays('trabalho não é mais administrador.');
+await page.waitForFunction(() => document.querySelector('#settings-tab-users').hidden && !document.querySelector('#settings-users').checkVisibility());
+await page.locator('#settings-dialog [data-close]').click();
+await signInWith('dono', process.env.TEST_PASSWORD);
+await imageTiles.first().waitFor();
+assert.equal(await galleryTotal(), ownImages);
 
 // The edit panel and the columns. The box to type in is in the same place on both screens: the new-image column and
 // the edit column are the same column, on the left, with the same width. The versions are on the right.
@@ -2149,6 +2265,12 @@ await page.goto(`${base}/#v/${pngPicture.id}`);
 await page.locator('#viewer[open]').waitFor();
 await page.locator('#convert-jpeg').waitFor();
 assert.equal(await page.locator('#convert-jpeg').innerText(), 'Converter para JPEG');
+// The details say what the file is and how large it is, as a video's do: the size of the file the library serves.
+const fileBytes = id => page.evaluate(async id => [(await (await fetch(`index.php?action=image&id=${id}`)).arrayBuffer()).byteLength,
+  (await (await fetch(`index.php?action=detail&id=${id}`)).json()).image.bytes], id);
+const [pngServed, pngBytes] = await fileBytes(pngPicture.id);
+assert.equal(pngBytes, pngServed, 'the details count the bytes of the file');
+assert.match(await page.locator('#info-details').innerText(), /^Arquivo\s+PNG · [\d,]+ (KB|MB)$/m);
 await page.locator('#convert-jpeg').click();
 await page.locator('#confirm-dialog[open]').waitFor();
 assert.equal(await page.locator('#confirm-title').innerText(), 'Converter para JPEG?');
@@ -2156,7 +2278,10 @@ assert.match(await page.locator('#confirm-message').innerText(), /^Esta imagem v
 await page.locator('#confirm-yes').click();
 await page.waitForFunction(() => /^Convertida para JPEG: .+ viraram .+\.$/.test(document.querySelector('#toast-text').textContent), null, { timeout: 20000 });
 await page.locator('#info-details dt', { hasText: /^Convertida$/ }).waitFor();
-assert.match(await page.locator('#info-details').innerText(), /De PNG \([\d,]+ MB\) para JPEG com qualidade 85, em /);
+assert.match(await page.locator('#info-details').innerText(), /De PNG \([\d,]+ (KB|MB)\) para JPEG com qualidade 85, em /);
+assert.match(await page.locator('#info-details').innerText(), /^Arquivo\s+JPEG · [\d,]+ (KB|MB)$/m);
+const [jpegServed, jpegBytes] = await fileBytes(pngPicture.id);
+assert.ok(jpegBytes === jpegServed && jpegBytes < pngBytes, 'and then those of the JPEG');
 assert.ok(await page.locator('#convert-jpeg').isHidden(), 'and then there is nothing more to convert');
 const convertedFile = await page.evaluate(async id => { const r = await fetch(`index.php?action=image&id=${id}`); return [r.headers.get('Content-Type'), (await r.arrayBuffer()).byteLength]; }, pngPicture.id);
 assert.equal(convertedFile[0], 'image/jpeg', 'the library serves the JPEG');

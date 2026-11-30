@@ -1,6 +1,6 @@
 # Security
 
-Atelier is a personal app for one person or a few people who trust each other and share the same install. It protects against unauthenticated web access, against one account reading another's library, and against files leaking through backups, by encrypting each account's library with its own key, which only that account's password (and, if enabled, its MCP token) can open. It does not protect against a compromised server while a session is unlocked or an MCP call is running, nor against someone with access to a signed-in device.
+Atelier is a personal app for one person or a few people who trust each other and share the same install. It protects against unauthenticated web access, against one account reading another's library, and against files leaking through backups, by encrypting each account's library with its own key, which only that account's password (and, if enabled, its MCP token) can open. The one exception is password recovery: unless an account turns it off (Settings › Name and password), its key is also sealed to a recovery key that the administrators hold, so an administrator can give it a new password and then open it. It does not protect against a compromised server while a session is unlocked or an MCP call is running, nor against someone with access to a signed-in device.
 
 - Never expose the private data folder through the document root, an alias, a CDN or a virtual host.
 - HTTPS is required. Protect backups, `config.php` and access to your hosting panel as well.
