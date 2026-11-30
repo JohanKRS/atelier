@@ -1780,6 +1780,92 @@ assert.equal(await galleryTotal(), ownImages, 'the first library is unchanged');
 assert.equal(await cleanBeforeValue(), 'forte', 'each account gets its own choice back');
 assert.deepEqual(await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('imagegen.prefs.v1')).clean.by).sort()), ['forte', 'off']);
 
+// Editing users (Settings › Users): "trabalho" becomes an administrator with a new password, takes the role away from
+// "dono", gives it back and gives up its own, and nothing of either library is lost. There is always an administrator.
+const userRow = name => page.locator('#users-list .user-row').filter({ has: page.getByRole('button', { name: `Editar ${name}`, exact: true }) });
+const signInWith = async (name, password) => {
+  await page.locator('#lock').click(); await page.locator('#gate').waitFor();
+  await page.locator('#auth-name').fill(name); await page.locator('#auth-password').fill(password);
+  await page.locator('#auth-submit').click(); await page.locator('#application').waitFor();
+};
+const openUsers = async () => {
+  await page.locator('#settings-open').click();
+  await page.locator('.settings-tab[data-pane=users]').click();
+  await userRow('trabalho').waitFor();
+};
+const editUser = async name => { await userRow(name).getByRole('button', { name: `Editar ${name}`, exact: true }).click(); const form = userRow(name).locator('.user-edit'); await form.waitFor(); return form; };
+await openUsers();
+let editor = await editUser('dono');
+assert.equal(await editor.locator('.user-edit-admin').isDisabled(), true, 'the only administrator cannot give up the role');
+assert.match(await editor.textContent(), /dono é o único administrador/);
+assert.match(await editor.textContent(), /Para trocar a sua própria senha, use Nome e senha/);
+await editor.getByRole('button', { name: 'Cancelar' }).click();
+editor = await editUser('trabalho');
+assert.equal(await editor.locator('.user-edit-current').isVisible(), false, 'the password to confirm shows only when needed');
+await editor.locator('.user-edit-admin').check({ force: true });
+await editor.locator('.user-edit-current').waitFor();
+await editor.locator('.user-edit-password').fill('work-new-password-long');
+await editor.locator('.user-edit-confirm').fill('work-new-password-long');
+await editor.locator('.user-edit-current').fill(process.env.TEST_PASSWORD);
+assert.equal(await noOverflow(), true);
+await page.waitForTimeout(300); // the switch's own animation
+await shot('settings-user-edit.png');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('trabalho agora é administrador. Senha nova salva para trabalho.');
+await userRow('trabalho').locator('.pill', { hasText: 'Administrador' }).waitFor();
+assert.equal(await userRow('trabalho').locator('.user-edit').isVisible(), false);
+await page.locator('#settings-dialog [data-close]').click();
+// The new password opens the same library (its MCP token too), and the new administrator takes the role from "dono".
+await signInWith('trabalho', 'work-new-password-long');
+assert.equal(await galleryTotal(), 0);
+const stillListed = await context.request.post(connector, { headers: { Accept: 'application/json, text/event-stream' }, data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_images', arguments: {} } } });
+assert.equal(JSON.parse((await stillListed.json()).result.content[0].text).total, 0, 'the MCP token still opens the library after the new password');
+await page.locator('#settings-open').click();
+await page.locator('.settings-tab[data-pane=account]').click();
+assert.equal(await page.locator('#recovery-on').isChecked(), true, 'password recovery is on by default');
+assert.equal(await page.locator('#recovery-status').textContent(), 'Ligado: um administrador pode lhe dar uma senha nova.');
+await page.locator('#recovery-card').scrollIntoViewIfNeeded();
+await shot('settings-recovery.png');
+await page.locator('.settings-tab[data-pane=users]').click();
+await userRow('dono').waitFor();
+editor = await editUser('dono');
+await editor.locator('.user-edit-admin').uncheck({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('dono não é mais administrador.');
+await page.waitForFunction(() => [...document.querySelectorAll('#users-list .user-row')].length === 2 && [...document.querySelectorAll('#users-list .pill')].length === 1);
+assert.equal(await userRow('trabalho').locator('.pill').count(), 1);
+await shot('settings-users-swapped.png');
+await page.locator('#settings-dialog [data-close]').click();
+await signInWith('dono', process.env.TEST_PASSWORD);
+await imageTiles.first().waitFor();
+assert.equal(await galleryTotal(), ownImages, 'without the role, the library is the same');
+assert.equal(await cleanBeforeValue(), 'forte');
+await page.locator('#settings-open').click();
+assert.equal(await page.locator('#settings-tab-users').isHidden(), true, 'and the users are managed by the other administrator now');
+await page.locator('#settings-dialog [data-close]').click();
+// Back as it was: "trabalho" gives the role back to "dono" and then gives up its own.
+await signInWith('trabalho', 'work-new-password-long');
+await openUsers();
+editor = await editUser('dono');
+await editor.locator('.user-edit-admin').check({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await toastSays('dono agora é administrador.');
+editor = await editUser('trabalho');
+await editor.locator('.user-edit-admin').uncheck({ force: true });
+await editor.locator('.user-edit-current').fill('work-new-password-long');
+await editor.getByRole('button', { name: 'Salvar' }).click();
+await page.locator('#confirm-dialog[open]').waitFor();
+assert.equal(await page.locator('#confirm-title').textContent(), 'Deixar de ser administrador?');
+await page.locator('#confirm-yes').click();
+await toastSays('trabalho não é mais administrador.');
+await page.waitForFunction(() => document.querySelector('#settings-tab-users').hidden && !document.querySelector('#settings-users').checkVisibility());
+await page.locator('#settings-dialog [data-close]').click();
+await signInWith('dono', process.env.TEST_PASSWORD);
+await imageTiles.first().waitFor();
+assert.equal(await galleryTotal(), ownImages);
+
 // The edit panel and the columns. The box to type in is in the same place on both screens: the new-image column and
 // the edit column are the same column, on the left, with the same width. The versions are on the right.
 await pickCleanBefore('off');

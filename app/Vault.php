@@ -70,12 +70,14 @@ final class Vault
             // process holds a lock, who runs it (null: this server; gpu: the video worker on a GPU, as in Google Colab) and the
             // progress that worker reports (steps and its own status line), the custom order, the chosen cover of each image's versions, whether an item is hidden from
             // the library and the stack it was grouped into (a random id), whether an album's items show in the library,
-            // and whether the GPU saves its pictures as JPEG and at what quality hold no user content; the
+            // whether the GPU saves its pictures as JPEG and at what quality, and whether an account allows password recovery by
+            // an administrator, hold no user content; the account's public key for recovery (box_public) holds none either, and
+            // the sealed copies of its library key, of its own secret key and of the recovery secret are sealed (Users); the
             // balance settings and the account's preferences (the reader's settings) are sealed like the API key, and a story's
             // character sheets, its comic adaptation (with the adaptation's own bible, plan and sheets) and a visual novel's
             // settings and art like its bible.
             foreach (['jobs'=>['phase'=>'TEXT', 'preview'=>'INTEGER NOT NULL DEFAULT 0', 'user_id'=>'TEXT', 'started'=>'INTEGER', 'worker_lock'=>'INTEGER NOT NULL DEFAULT 0', 'runner'=>'TEXT', 'progress'=>'TEXT'], 'images'=>['user_id'=>'TEXT', 'position'=>'REAL', 'cover'=>'INTEGER NOT NULL DEFAULT 0', 'hidden'=>'INTEGER NOT NULL DEFAULT 0', 'stack'=>'TEXT'],
-                'users'=>['billing'=>'BLOB', 'claude_key'=>'BLOB', 'prefs'=>'BLOB', 'gemini_key'=>'BLOB'], 'albums'=>['library'=>'INTEGER NOT NULL DEFAULT 1'], 'gpu_workers'=>['loras'=>'BLOB', 'picture_jpeg'=>'INTEGER NOT NULL DEFAULT 0', 'picture_quality'=>'INTEGER'], 'stories'=>['cast'=>'BLOB', 'comic'=>'BLOB', 'vn'=>'BLOB', 'vn_art'=>'BLOB', 'comic_notes'=>'BLOB', 'comic_plan'=>'BLOB', 'comic_cast'=>'BLOB']] as $table => $added) {
+                'users'=>['billing'=>'BLOB', 'claude_key'=>'BLOB', 'prefs'=>'BLOB', 'gemini_key'=>'BLOB', 'box_public'=>'BLOB', 'box_secret'=>'BLOB', 'recovery_key'=>'BLOB', 'escrow'=>'BLOB', 'recoverable'=>'INTEGER NOT NULL DEFAULT 1'], 'albums'=>['library'=>'INTEGER NOT NULL DEFAULT 1'], 'gpu_workers'=>['loras'=>'BLOB', 'picture_jpeg'=>'INTEGER NOT NULL DEFAULT 0', 'picture_quality'=>'INTEGER'], 'stories'=>['cast'=>'BLOB', 'comic'=>'BLOB', 'vn'=>'BLOB', 'vn_art'=>'BLOB', 'comic_notes'=>'BLOB', 'comic_plan'=>'BLOB', 'comic_cast'=>'BLOB']] as $table => $added) {
                 $columns = array_column($this->db->query("PRAGMA table_info($table)")->fetchAll(), 'name');
                 foreach ($added as $column => $type) {
                     if (in_array($column, $columns, true)) continue;
@@ -1447,7 +1449,11 @@ final class Vault
      * writer reads it in every story, in the app and over MCP. Kept in the sealed preferences like the rest.
      */
     public const ABOUT_MAX = 2000;
-    /** What an administrator's starts with until they change it: a few common wishes, as an example of what to write. */
+    /**
+     * What the first user's starts with until they change it (the one who set up the installation): a few common wishes,
+     * as an example of what to write. It goes with the first user, not with the administrator role, so it stays when the
+     * role passes to another user.
+     */
     public const ABOUT_START = "- I like subtlety and can't stand formula.\n- I want your honest opinion.\n"
         ."- I read the chapters as they come out: no spoilers.\n- When you edit something, tell me which chapters changed.";
 
@@ -1455,9 +1461,8 @@ final class Vault
     {
         $about = $this->prefs($key)['about'] ?? null;
         if (is_array($about) && is_string($about['text'] ?? null)) return $about['text'];
-        $q = $this->db->prepare('SELECT admin FROM users WHERE id=?'); $q->execute([$this->owner()]);
-        $admin = (bool)$q->fetchColumn(); $q->closeCursor();
-        return $admin ? self::ABOUT_START : '';
+        $first = $this->db->query('SELECT id FROM users ORDER BY created, rowid LIMIT 1')->fetchColumn();
+        return $first === $this->owner() ? self::ABOUT_START : '';
     }
 
     /**

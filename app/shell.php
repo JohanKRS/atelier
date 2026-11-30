@@ -817,9 +817,15 @@ from behind, looking at the sea') ?>"></textarea></label>
             <label><?= e('New password') ?><input id="new-password" type="password" autocomplete="new-password" minlength="12" required></label>
             <label><?= e('Confirm new password') ?><input id="new-password-confirm" type="password" autocomplete="new-password" minlength="12" required></label>
           </div>
-          <p class="hint"><?= e('At least 12 characters. The other open sessions are ended. A forgotten password cannot be recovered: without it, the library does not open.') ?></p>
+          <p class="hint"><?= e('At least 12 characters. The other open sessions are ended.') ?></p>
           <div class="row-end"><button type="submit" class="btn primary small"><?= e('Change password') ?></button></div>
         </form>
+        <div class="settings-card stack" id="recovery-card">
+          <h4><?= e('If you forget your password') ?></h4>
+          <label class="switch"><input type="checkbox" id="recovery-on"><span class="switch-track" aria-hidden="true"></span><span><?= e('Let an administrator give me a new password') ?></span></label>
+          <p class="hint"><?= e('With this on, an administrator can give you a new password without anything in your library being lost; in exchange, they can also open your library. With it off, only your password opens it, not even an administrator, and a forgotten password cannot be recovered.') ?></p>
+          <p id="recovery-status" class="hint"></p>
+        </div>
       </section>
 
       <section class="settings-pane" id="settings-language" aria-labelledby="settings-language-title" hidden>
@@ -914,7 +920,7 @@ from behind, looking at the sea') ?>"></textarea></label>
       <section class="settings-pane" id="settings-users" aria-labelledby="settings-users-title" hidden>
         <div class="pane-head">
           <h3 id="settings-users-title"><?= e('Users') ?></h3>
-          <p class="hint"><?= e('Each user has their own password, their own keys and their own library, encrypted with a key of their own. Nobody sees the others\' images, not even the administrator. A forgotten password cannot be recovered.') ?></p>
+          <p class="hint"><?= e('Each user has their own password, their own keys and their own library, encrypted with a key of their own, and nobody sees the others\' images here. Changing who is an administrator changes nothing in anyone\'s library. An administrator can give a new password to a user who allows it (in Name and password), with nothing lost; that also lets them open that user\'s library.') ?></p>
         </div>
         <div id="users-list" class="users"></div>
         <form id="user-form" class="settings-card stack user-form">
@@ -926,6 +932,7 @@ from behind, looking at the sea') ?>"></textarea></label>
           </div>
           <label class="switch"><input type="checkbox" id="user-copy-key" checked><span class="switch-track" aria-hidden="true"></span><span><?= e('Use the same OpenAI key as me') ?></span></label>
           <label class="switch"><input type="checkbox" id="user-mcp"><span class="switch-track" aria-hidden="true"></span><span><?= e('Create MCP access for this user') ?></span></label>
+          <label class="switch"><input type="checkbox" id="user-admin"><span class="switch-track" aria-hidden="true"></span><span><?= e('Administrator') ?></span></label>
           <div class="row-end"><button type="submit" class="btn primary small"><?= e('Create user') ?></button></div>
         </form>
         <div id="user-created" class="settings-card stack" hidden></div>

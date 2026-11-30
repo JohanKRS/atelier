@@ -22,19 +22,22 @@ try {
     if ($action==='state') {
         $unlocked=$auth->isUnlocked();
         // The models the account's keys listed last time (Catalog): the page asks for fresh lists when these are old.
-        if ($unlocked) Catalog::use($vault->modelLists($auth->key(false)));
+        if ($unlocked) { Catalog::use($vault->modelLists($auth->key(false))); $auth->prepare($auth->key(false)); }
         Studio\json(['initialized'=>$vault->initialized(),'unlocked'=>$unlocked,'csrf'=>$auth->csrf(),'setup_ready'=>strlen($config['setup_token'])>=24,'session_minutes'=>$config['session_minutes'],
             'max_parallel'=>$config['max_parallel'],'api_timeout'=>$config['api_timeout'],'stale_after'=>Jobs::STALE_AFTER,
             'has_key'=>$unlocked && $vault->apiKey($auth->key(false))!=='','models'=>Images::models(),'sizes'=>OpenAI::SIZES,
-            'user'=>$unlocked ? Users::summary($auth->user()) : null,'mcp_url'=>$unlocked ? Studio\baseUrl($secure).'mcp.php' : null,
+            'user'=>$unlocked ? $users->summary($auth->user()) : null,'mcp_url'=>$unlocked ? Studio\baseUrl($secure).'mcp.php' : null,
             'max_video_bytes'=>$config['max_video_mb']*1048576,'has_claude_key'=>$unlocked && $vault->claudeKey($auth->key(false))!=='','has_gemini_key'=>$unlocked && $vault->geminiKey($auth->key(false))!=='','writers'=>Writer::catalog(),'models_fetched'=>Catalog::fetched(),'models_fresh'=>Catalog::FRESH,
             'reader'=>$unlocked ? $vault->readerPrefs($auth->key(false)) : null,'story_prefs'=>$unlocked ? (object)$vault->storyPrefs($auth->key(false)) : null]);
     }
     if ($action==='setup') { $auth->setup((string)($input['name']??''),(string)($input['password']??''),(string)($input['token']??'')); Studio\json(['ok'=>true,'csrf'=>$auth->csrf()]); }
     if ($action==='login') { $auth->login((string)($input['name']??''),(string)($input['password']??''),(string)($input['website']??'')); Studio\json(['ok'=>true,'csrf'=>$auth->csrf()]); }
     // Background reads (thumbnails, previews, polling) don't extend the idle timeout.
-    $key=$auth->key(!in_array($action,['image','jobs','preview','captions','story-poll','story-warm','comic-sketch','gpu'],true));
+    $background=in_array($action,['image','jobs','preview','captions','story-poll','story-warm','comic-sketch','gpu'],true);
+    $key=$auth->key(!$background);
     Catalog::use($vault->modelLists($key));
+    // What password recovery by an administrator needs, made once for each account (Users::prepare).
+    if (!$background && $action!=='logout') $auth->prepare($key);
     // Release the session lock: thumbnails, polling and long generations must not wait for one another.
     if (!in_array($action,['logout','password'],true)) session_write_close();
     // Once per account: the albums the stories made before keep their pictures out of the library (Stories::adoptAlbums).
@@ -304,7 +307,7 @@ try {
     }
     // The hosting test (Configurações): processes that only wait, to see when and how this server stops each kind. Only
     // the administrator runs it: it starts processes that live up to 10 minutes and shows how the server is set up.
-    if (str_starts_with($action,'host-test')) $auth->requireAdmin(t('Only the administrator can use the hosting test.'));
+    if (str_starts_with($action,'host-test')) $auth->requireAdmin(t('Only an administrator can use the hosting test.'));
     if ($action==='host-test-status') Studio\json(['test'=>(new Studio\HostTest($vault->dir))->status()]);
     if ($action==='host-test-start') Studio\json(['test'=>(new Studio\HostTest($vault->dir))->begin((int)($input['seconds']??600))]);
     if ($action==='host-test' || $action==='host-test-plain') {
@@ -330,11 +333,11 @@ try {
     if ($action==='balance') Studio\json($vault->balance($key));
     // The balance of one account (openai, claude, gemini: Vault::ACCOUNTS); OpenAI's when none is named.
     if ($action==='billing') { $vault->setBilling(is_array($input['billing']??null)?$input['billing']:null,$key,is_string($input['account']??null)?$input['account']:'openai'); Studio\json($vault->balance($key)); }
-    if ($action==='account') { $users->rename($auth->user()['id'],(string)($input['name']??'')); Studio\json(['user'=>Users::summary($users->find($auth->user()['id']))]); }
+    if ($action==='account') { $users->rename($auth->user()['id'],(string)($input['name']??'')); Studio\json(['user'=>$users->summary($users->find($auth->user()['id']))]); }
     // MCP access for the signed-in account: the token is returned once and never stored in a readable form.
     if ($action==='mcp-token') {
         $token=$users->issueToken($auth->user()['id'],$key);
-        Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php','user'=>Users::summary($users->find($auth->user()['id']))]);
+        Studio\json(['token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php','user'=>$users->summary($users->find($auth->user()['id']))]);
     }
     // The GPU worker (a notebook on a GPU, such as Google Colab): its token, shown once, how it is, when it turns itself
     // off, a request to turn it off now, how it saves the pictures, and the LoRAs of its image models.
@@ -352,18 +355,22 @@ try {
         if ($action==='gpu-lora') Studio\json(['loras'=>$gpu->saveLora($input,$key)]);
         if ($action==='gpu-lora-delete') Studio\json(['loras'=>$gpu->deleteLora((string)($input['id']??''),$key)]);
     }
-    if ($action==='mcp-revoke') { $users->revokeToken($auth->user()['id']); Studio\json(['user'=>Users::summary($users->find($auth->user()['id']))]); }
-    if ($action==='users') { $auth->requireAdmin(); Studio\json(['users'=>$users->all()]); }
+    if ($action==='mcp-revoke') { $users->revokeToken($auth->user()['id']); Studio\json(['user'=>$users->summary($users->find($auth->user()['id']))]); }
+    // Whether this account lets an administrator give it a new password (and so open it). Its own choice only.
+    if ($action==='recovery') Studio\json(['user'=>$users->summary($users->setRecoverable($auth->user(),$key,($input['on']??null)===true))]);
+    if ($action==='users') { $auth->requireAdmin(); Studio\json(['users'=>$users->all(),'can_reset'=>$users->canRecover($auth->user(),$key)]); }
     if ($action==='user-create') {
         $auth->requireAdmin();
         // A new account gets its own random key; its library starts empty and only its password (or token) opens it.
         $newKey=random_bytes(32);
-        $created=$users->create((string)($input['name']??''),(string)($input['password']??''),$newKey);
+        $created=$users->create((string)($input['name']??''),(string)($input['password']??''),$newKey,($input['admin']??false)===true);
+        // A new administrator gets the recovery secret now.
+        if ($created['admin']) $auth->prepare($key);
         $copyKey=!empty($input['copy_api_key']) ? $vault->apiKey($key) : '';
         if ($copyKey!=='') { $vault->useOwner($created['id']); $vault->setApiKey($copyKey,$newKey); $vault->useOwner($auth->user()['id']); sodium_memzero($copyKey); }
         $token=!empty($input['mcp']) ? $users->issueToken($created['id'],$newKey) : null;
         sodium_memzero($newKey);
-        Studio\json(['user'=>Users::summary($users->find($created['id'])),'token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php'],201);
+        Studio\json(['user'=>$users->summary($users->find($created['id'])),'token'=>$token,'url'=>Studio\baseUrl($secure).'mcp.php'],201);
     }
     if ($action==='user-delete') {
         $auth->requireAdmin();
@@ -371,7 +378,38 @@ try {
         if ($id===$auth->user()['id']) throw new HttpError(409,t('You cannot delete your own user.'));
         $auth->confirmPassword((string)($input['password']??''));
         if (!$users->find($id)) throw new HttpError(404,t('User not found.'));
-        $users->delete($id); Studio\json(['ok'=>true]);
+        $users->delete($id,$auth->user(),$key); Studio\json(['ok'=>true]);
+    }
+    // An administrator edits another user (or themselves): the name, the administrator role, and a new password for
+    // an account that allows recovery. The role and the password need the administrator's own password. Nothing of
+    // the account's library, stories, keys or MCP access changes.
+    if ($action==='user-update') {
+        $auth->requireAdmin();
+        $id=(string)($input['id']??''); Vault::validId($id);
+        $target=$users->find($id);
+        if (!$target) throw new HttpError(404,t('User not found.'));
+        $name=isset($input['name']) ? Users::cleanName((string)$input['name']) : null;
+        if ($name!==null && ($other=$users->findByName($name)) && $other['id']!==$id) throw new HttpError(409,t('A user with that name already exists.'));
+        $admin=is_bool($input['admin']??null) && $input['admin']!==(bool)$target['admin'] ? $input['admin'] : null;
+        $password=(string)($input['password']??'');
+        if ($password!=='') { Users::checkPassword($password); $users->checkReset($auth->user(),$key,$id); }
+        if ($admin===false && $users->adminCount()<=1) throw new HttpError(409,t('There must always be at least one administrator. Make another user an administrator first.'));
+        if ($admin!==null || $password!=='') {
+            // A missing password doesn't count as a wrong one.
+            if ((string)($input['current']??'')==='') throw new HttpError(403,t('Type your password to confirm.'));
+            $auth->confirmPassword((string)$input['current']);
+        }
+        if ($password!=='') $users->resetPassword($auth->user(),$key,$id,$password);
+        if ($name!==null && $name!==$target['name']) $users->rename($id,$name);
+        if ($admin!==null) $users->setAdmin($auth->user(),$key,$id,$admin);
+        Studio\json(['user'=>$users->summary($users->find($id)),'self'=>$users->summary($users->find($auth->user()['id']))]);
+    }
+    // An administrator turns off another user's MCP access (a lost or leaked token): the user can make a new one.
+    if ($action==='user-mcp-revoke') {
+        $auth->requireAdmin();
+        $id=(string)($input['id']??''); Vault::validId($id);
+        if (!$users->find($id)) throw new HttpError(404,t('User not found.'));
+        $users->revokeToken($id); Studio\json(['user'=>$users->summary($users->find($id))]);
     }
     if ($action==='gallery') {
         Studio\json($vault->gallery($key,mb_substr((string)($_GET['q']??''),0,200),($_GET['favorite']??'')==='1',($_GET['trash']??'')==='1',

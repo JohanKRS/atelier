@@ -16,7 +16,7 @@ Apache and LiteSpeed read the included `.htaccess`. On nginx, see [nginx](#nginx
 1. **Upload** the contents of the zip from the [latest release](https://github.com/JohanKRS/atelier/releases/latest) to a folder of your site: `index.php`, `mcp.php`, `gpu.php`, `.htaccess`, `robots.txt`, `favicon.ico`, `config.example.php` and the folders `app/`, `assets/`, `bin/` and `colab/`. The root of a domain or a subfolder both work. From a clone of the repository, upload the same files and leave out `.git`, `tests/` and `docs/`.
 2. **Configure.** Copy `config.example.php` to `config.php` and set `setup_token` to a long random code (24 characters or more), for example from `php -r 'echo bin2hex(random_bytes(24)), PHP_EOL;'`. The token only allows creating the first account; it is not a password, and you can clear it afterwards.
 3. **The data folder.** The app creates a private folder next to your document root on its own. PHP must be able to write there. If your host doesn't allow it, set `data_dir` in `config.php` to an absolute path outside every published folder, such as `/home/you/atelier-data`. The app refuses to store data inside the document root or its own folder.
-4. **Create the first account.** Open the site, enter the setup token, and choose a name and a password of at least 12 characters. This account is the administrator. Keep the password safe: **there is no way to recover it, or the library, without it.**
+4. **Create the first account.** Open the site, enter the setup token, and choose a name and a password of at least 12 characters. This account is the administrator. Keep the password safe: **until there is another administrator, nobody can give it a new one, and the library doesn't open without it.**
 5. **Add your keys.** In **Settings › API keys**, add your OpenAI key, and optionally a Claude (Anthropic) key and a Gemini (Google) key for the writer and Nano Banana. Keys are encrypted in your library and never sent back to the browser. **Test** checks a key with a tiny request.
 
 To update, replace the app files with the ones from the new release (what changed is in [CHANGELOG.md](../CHANGELOG.md)) and keep `config.php`, `data-dir.php` (if present) and the data folder. The top of **Settings** shows the version the server is running, so you can check that the new one took.
@@ -69,7 +69,10 @@ The startup page names the step that failed, without paths, passwords or keys:
 
 ## Accounts
 
-The administrator creates and deletes accounts in **Settings › Users**. Each account has its own name, password, keys and library, encrypted with a random key that only its password opens. Nobody else can see an account's pictures or stories, including the administrator, who only sees names, picture counts and whether MCP access is on. A forgotten password can't be recovered, and deleting an account deletes its library for good.
+Administrators create, edit and delete accounts in **Settings › Users**. Each account has its own name, password, keys and library, encrypted with a random key that its password opens. The list shows names, picture counts and whether MCP access is on, never the content. Deleting an account deletes its library for good.
+
+- **Edit** (the pencil on each row) changes the name, the administrator role and, for an account that allows it, the password. The role and the password ask for the administrator's own password. Changing who is an administrator changes nothing in anyone's library, stories, keys or MCP access: to hand the installation over, make a new administrator, sign in with it and take the role away from the old one. There is always at least one administrator; the last one can't give up the role or be deleted.
+- **Password recovery.** Every account allows an administrator to give it a new password, until it turns that off in **Settings › Name and password**. Such an account also keeps its library key sealed to a recovery key that every administrator holds, so a new password opens the same library with nothing lost, and the account's sessions end while its MCP access keeps working. The trade-off: an administrator can then open that library. An account that turns recovery off can only be opened with its own password, and a forgotten password can't be recovered. After an update from a version without recovery, each account is ready once it signs in or makes an MCP call.
 
 Accounts are meant for people who trust each other: there are no quotas, and `max_parallel` is shared by everyone.
 
@@ -168,7 +171,7 @@ The threat model and what the app doesn't protect against are in [SECURITY.md](.
 
 ```sh
 # PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations
-php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/startup.php && php tests/i18n.php
+php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php
 # JavaScript
 node tests/outpaint.mjs && node tests/lineage.mjs && node tests/pricing.mjs && node tests/video.mjs && node tests/library.mjs && node tests/clean.mjs && node tests/story.mjs && node tests/reader.mjs && node tests/comics.mjs && node tests/pack.mjs
 # The GPU worker against a local server (no GPU: test patterns made with ffmpeg and Pillow)

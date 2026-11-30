@@ -21,6 +21,13 @@ To update an install, replace the app files with the ones from the new zip and k
 - **On a tablet held upright, a story's text goes across the whole screen**, and the contents and the writer sit side by side under it, as on a picture's page on an upright tablet. With three columns side by side, the text was a narrow strip and **Full screen** was past its edge, out of view. A story with nothing written yet gives the writer the room the text doesn't use. Phones keep their tabs, and computers and tablets lying down keep the three columns.
 - **A chapter's buttons stay in view in a narrow column** (a small window, or a tablet lying down): when their names don't fit, **Illustrate**, **Edit** and **Full screen** show as icons, as on a phone, instead of going past the edge of the text.
 
+### Users
+
+- **Edit a user**, with the pencil on each row of **Settings › Users**: the name, the **Administrator** role and, for a user who allows it, a **new password**. The role and the password ask for your own password. An administrator can also revoke another user's MCP access, and the **New user** form can make the new user an administrator right away.
+- **More than one administrator.** Changing who is an administrator changes nothing in anyone's pictures, stories, keys or MCP access. To hand the installation to a new general administrator: create it with **Administrator** on, sign in with it and take the role away from the old one. There is always at least one administrator: the last one can't give up the role or be deleted, and an administrator can give up their own role while another remains.
+- **Password recovery by an administrator**, in **Settings › Name and password**, on for every user until they turn it off. An administrator gives a forgotten password a new one with nothing lost: the same library opens, the user's other sessions end and their MCP access keeps working. In exchange, an administrator can then open that user's library; a user who turns it off can only be opened with their own password, as before. After the update, each user is ready once they sign in or use MCP, and an administrator's first request makes the recovery key. When an administrator gives up the role or is deleted, the recovery key changes.
+- What the first user wrote about themselves as a reader (or the example they start with) stays with them when the administrator role passes to someone else.
+
 ## [1.7.0] - 2026-11-26
 
 ### Pictures on the GPU
