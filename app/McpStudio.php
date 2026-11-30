@@ -169,10 +169,10 @@ trait McpStudio
                 'description'=>'Whether the account\'s GPU (the Colab notebook that makes the minimax-h3-image pictures and the videos) is on, what it is doing, what waits for it, when it turns itself off and how it saves the pictures (PNG or JPEG). It is turned on only in Colab, by the person.',
                 'inputSchema'=>['type'=>'object','properties'=>new \stdClass()]],
             ['name'=>'stop_gpu','title'=>'Turn GPU off','annotations'=>$same,
-                'description'=>'Ask the GPU notebook to turn itself off (it ends what it is making first, and the Colab runtime is released, so it stops using compute units). Requests waiting for it stay in line.',
+                'description'=>'Ask the GPU notebook to turn itself off (it ends what it is making first, and the Colab runtime is released, so it stops using compute units). Requests waiting for it stay in line. For an account that uses the GPU another account shares with it, that GPU.',
                 'inputSchema'=>['type'=>'object','properties'=>new \stdClass()]],
             ['name'=>'set_gpu_idle','title'=>'GPU idle time','annotations'=>$same,
-                'description'=>'How many minutes without requests turn the GPU notebook off by itself.',
+                'description'=>'How many minutes without requests turn the GPU notebook off by itself. For an account that uses the GPU another account shares with it, that GPU\'s (it counts for both).',
                 'inputSchema'=>['type'=>'object','properties'=>['minutes'=>['type'=>'integer','enum'=>Gpu::IDLE_CHOICES]],'required'=>['minutes']]],
             ['name'=>'set_gpu_pictures','title'=>'GPU picture format','annotations'=>$same,
                 'description'=>'How the GPU notebook saves the minimax-h3-image pictures before sending them, as Settings › GPU does: jpeg true saves a picture that would be a PNG as a JPEG at quality (default 85), '
@@ -716,11 +716,15 @@ trait McpStudio
         $s = $this->gpu()->status(); $w = $s['worker'];
         $out = ['on'=>$w !== null,'queued'=>$s['queued'],'running'=>$s['running'],'idle_minutes'=>$s['idle_minutes'],'pictures'=>$this->gpuPictures(),'token_made'=>$s['token'] !== null,'notebook'=>$s['notebook']];
         if ($w !== null) $out['worker'] = ['gpu'=>$w['gpu'] ?? null,'vram_gb'=>$w['vram'] ?? null,'phase'=>$w['phase'] ?? null,'message'=>$w['message'] ?? null,'models_loaded'=>$w['loaded'] ?? null,
-            'making'=>$w['making'] ?? null,'progress'=>$w['progress'] ?? null,'stopping'=>$w['stopping'],'turns_off_at'=>is_int($w['off_at']) ? gmdate('c', $w['off_at']) : null];
+            'making'=>$w['making'] ?? null,'progress'=>$w['progress'] ?? null,'stopping'=>$w['stopping'],'turns_off_at'=>is_int($w['off_at']) ? gmdate('c', $w['off_at']) : null]
+            + (isset($w['host']) ? ['shared_by'=>$w['host']] : []);
         if ($s['last'] !== null) $out['last'] = ['ended'=>'The last notebook turned itself off: Colab gave it a GPU too small for the models ('.$s['last']['gpu'].'). Choose an A100 or a G4 in Colab.','at'=>gmdate('c', $s['last']['at'])];
-        $out['note'] = $w !== null ? 'The GPU is on: pictures of minimax-h3-image and videos are made now, one at a time.'
-            : ($s['token'] === null ? 'The GPU is not set up: the person makes the notebook\'s token in Settings › GPU and starts the notebook in Colab. It can\'t be started from here.'
-                : 'The GPU is off: requests for it wait in line until the person starts the notebook in Colab (Settings › GPU has the link). It can\'t be started from here.');
+        // The GPUs other accounts share with this one (Settings › GPU): their notebooks take its requests too.
+        $shared = array_values(array_filter($s['shared'] ?? [], fn($x) => in_array($x['state'], ['on','waiting'], true)));
+        if ($shared) $out['shared_by'] = array_map(fn($x) => $x['name'], $shared);
+        $out['note'] = $w !== null ? (isset($w['host']) ? 'The GPU of '.$w['host'].', shared with this account, is on: its requests are made there now, one at a time, in line with that account\'s. This account can turn it off (stop_gpu) and set its idle time (set_gpu_idle), as '.$w['host'].' can.' : 'The GPU is on: pictures of minimax-h3-image and videos are made now, one at a time.')
+            : ($s['token'] === null && !$shared ? 'The GPU is not set up: the person makes the notebook\'s token in Settings › GPU and starts the notebook in Colab, or uses the GPU another account shares with them (Settings › GPU). It can\'t be started from here.'
+                : 'The GPU is off: requests for it wait in line until '.($s['token'] === null ? 'the notebook of the account that shares its GPU ('.implode(', ', array_map(fn($x) => $x['name'], $shared)).') is started in Colab, which the person can do from this account too' : 'the person starts the notebook in Colab').' (Settings › GPU has the link). It can\'t be started from here.');
         return $out;
     }
 

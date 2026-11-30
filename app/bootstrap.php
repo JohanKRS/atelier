@@ -28,6 +28,7 @@ require_once __DIR__.'/McpAudio.php';
 require_once __DIR__.'/McpModel3d.php';
 require_once __DIR__.'/Jobs.php';
 require_once __DIR__.'/Gpu.php';
+require_once __DIR__.'/GpuShares.php';
 require_once __DIR__.'/VideoPrompt.php';
 require_once __DIR__.'/Audio.php';
 require_once __DIR__.'/Model3d.php';

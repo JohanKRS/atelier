@@ -14,6 +14,9 @@ namespace Studio;
  * The worker says how it is (its GPU, what it is doing) on every call. It turns its runtime off by itself after the
  * account's idle minutes without a request, or when the person asks for it here (stop), so the GPU's credits aren't spent
  * on waiting.
+ *
+ * An account can also share its GPU with other accounts (GpuShares): the same notebook then takes their GPU requests too,
+ * each read and saved with its own account's key. The token has a key pair for that, whose secret only the token opens.
  */
 final class Gpu
 {
@@ -31,7 +34,15 @@ final class Gpu
     public const DEFAULT_JPEG_QUALITY = 85;
     private const TOKEN = '/\Aigv_([a-f0-9]{24})_([A-Za-z0-9_-]{43})\z/D';
 
+    /** The account whose worker this is, when it is not the one the vault works for (gpu.php serves several accounts). */
+    private ?string $user = null;
+
     public function __construct(private Vault $vault, private array $config = []) {}
+
+    /** The same, for the worker of this account whatever account the vault reads requests of. */
+    public function forUser(string $id): self { $c = clone $this; $c->user = $id; return $c; }
+
+    private function owner(): string { return $this->user ?? $this->vault->owner(); }
 
     /**
      * The video models the worker can run. Each one is a ComfyUI workflow in the worker (colab/atelier_worker.py), which
@@ -145,44 +156,94 @@ final class Gpu
     // The token
     // -------------------------------------------------------------------------------------------------------------
 
-    /** A new worker token for the account, replacing any earlier one. It is shown once. */
+    /**
+     * A new worker token for the account, replacing any earlier one. It is shown once. It comes with a key pair of its own,
+     * for the accounts that share this GPU (GpuShares): each of them seals its key to the public one again on its next
+     * request, so the old token opens none of them.
+     */
     public function issueToken(string $userId, string $key): string
     {
         $lookup = bin2hex(random_bytes(12)); $secret = random_bytes(32);
         $sealed = Crypto::seal($key, $secret, "gpu:$lookup");
-        $this->vault->db->prepare('INSERT INTO gpu_workers(user_id,token_id,token_key,created,used) VALUES(?,?,CAST(? AS BLOB),?,NULL)
-            ON CONFLICT(user_id) DO UPDATE SET token_id=excluded.token_id,token_key=excluded.token_key,created=excluded.created,used=NULL')
-            ->execute([$userId, $lookup, $sealed, time()]);
+        [$public, $boxSecret] = self::newBox($lookup, $secret);
+        $this->vault->db->prepare('INSERT INTO gpu_workers(user_id,token_id,token_key,created,used,box_public,box_secret) VALUES(?,?,CAST(? AS BLOB),?,NULL,CAST(? AS BLOB),CAST(? AS BLOB))
+            ON CONFLICT(user_id) DO UPDATE SET token_id=excluded.token_id,token_key=excluded.token_key,created=excluded.created,used=NULL,box_public=excluded.box_public,box_secret=excluded.box_secret')
+            ->execute([$userId, $lookup, $sealed, time(), $public, $boxSecret]);
+        // The copies sealed for the old token go: whoever kept it opens no account that shares this GPU.
+        $this->vault->db->prepare('UPDATE gpu_shares SET sealed=NULL WHERE host_id=?')->execute([$userId]);
         return 'igv_'.$lookup.'_'.sodium_bin2base64($secret, SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING);
     }
 
-    /** Whether the account has a worker token: without one, no GPU will ever take its requests. */
+    /** @return array{0:string,1:string} a token's public key and its secret key sealed with the token's secret */
+    private static function newBox(string $lookup, string $secret): array
+    {
+        $pair = sodium_crypto_box_keypair(); $boxSecret = sodium_crypto_box_secretkey($pair);
+        try { return [sodium_crypto_box_publickey($pair), Crypto::seal($boxSecret, $secret, "gpu-box:$lookup")]; }
+        finally { sodium_memzero($pair); sodium_memzero($boxSecret); }
+    }
+
+    /**
+     * Whether a GPU can take the account's requests: its own worker token, or the GPU of another account it said yes to
+     * (GpuShares). Without either, no GPU will ever take them.
+     */
     public function hasToken(): bool
     {
         $row = $this->row();
-        return $row !== null && $row['token_id'] !== null;
+        return $row !== null && $row['token_id'] !== null || (new GpuShares($this->vault))->uses($this->owner());
     }
 
     /** The token stops working at once; a worker that is on finds out on its next call and turns off. */
     public function revokeToken(string $userId): void
     {
-        $this->vault->db->prepare('UPDATE gpu_workers SET token_id=NULL,token_key=NULL,created=NULL,used=NULL,seen=NULL,state=NULL WHERE user_id=?')->execute([$userId]);
+        $this->vault->db->prepare('UPDATE gpu_workers SET token_id=NULL,token_key=NULL,created=NULL,used=NULL,seen=NULL,state=NULL,box_public=NULL,box_secret=NULL WHERE user_id=?')->execute([$userId]);
+        $this->vault->db->prepare('UPDATE gpu_shares SET sealed=NULL WHERE host_id=?')->execute([$userId]);
     }
 
     /** @return ?array{0:array,1:string} the account and its key, or null for an unknown or revoked token */
     public function resolveToken(string $token): ?array
     {
+        $opened = $this->openToken($token);
+        if ($opened === null) return null;
+        if ($opened[2] !== null) sodium_memzero($opened[2]);
+        return [$opened[0], $opened[1]];
+    }
+
+    /**
+     * The account, its key and the token's key pair (which opens the keys of the accounts that share this GPU), or null
+     * for an unknown or revoked token. A token made before tokens had a key pair gets one here, the first time its
+     * notebook calls: only then is its secret at hand.
+     * @return ?array{0:array,1:string,2:?string}
+     */
+    public function openToken(string $token): ?array
+    {
         if (!preg_match(self::TOKEN, $token, $m)) return null;
-        $q = $this->vault->db->prepare('SELECT w.token_key, w.used, u.* FROM gpu_workers w JOIN users u ON u.id=w.user_id WHERE w.token_id=?');
+        // The token's key pair as token_public and token_secret: the account has a key pair of its own (box_public, box_secret).
+        $q = $this->vault->db->prepare('SELECT u.*, w.token_key, w.used, w.box_public AS token_public, w.box_secret AS token_secret FROM gpu_workers w JOIN users u ON u.id=w.user_id WHERE w.token_id=?');
         $q->execute([$m[1]]); $row = $q->fetch(); $q->closeCursor();
         if (!$row) return null;
-        try { $key = Crypto::open((string)$row['token_key'], sodium_base642bin($m[2], SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING), 'gpu:'.$m[1]); }
+        $secret = sodium_base642bin($m[2], SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING);
+        try { $key = Crypto::open((string)$row['token_key'], $secret, 'gpu:'.$m[1]); }
         catch (\Throwable) { return null; }
         if ((int)$row['used'] < time() - 60) {
             try { $this->vault->db->prepare('UPDATE gpu_workers SET used=? WHERE user_id=?')->execute([time(), $row['id']]); } catch (\PDOException) { /* only a statistic */ }
         }
-        unset($row['token_key'], $row['used']);
-        return [$row, $key];
+        if ($row['token_public'] === null || $row['token_secret'] === null) {
+            [$public, $boxSecret] = self::newBox($m[1], $secret);
+            $this->vault->db->prepare('UPDATE gpu_workers SET box_public=CAST(? AS BLOB), box_secret=CAST(? AS BLOB) WHERE token_id=? AND (box_public IS NULL OR box_secret IS NULL)')
+                ->execute([$public, $boxSecret, $m[1]]);
+            // Another call may have made one meanwhile: the one kept is the one used.
+            $q = $this->vault->db->prepare('SELECT box_public, box_secret FROM gpu_workers WHERE token_id=?'); $q->execute([$m[1]]);
+            [$row['token_public'], $row['token_secret']] = array_values($q->fetch() ?: [null, null]); $q->closeCursor();
+        }
+        $box = null;
+        try {
+            $boxSecret = Crypto::open((string)$row['token_secret'], $secret, 'gpu-box:'.$m[1]);
+            $box = sodium_crypto_box_keypair_from_secretkey_and_publickey($boxSecret, (string)$row['token_public']);
+            sodium_memzero($boxSecret);
+        } catch (\Throwable) { $box = null; }
+        sodium_memzero($secret);
+        unset($row['token_key'], $row['used'], $row['token_public'], $row['token_secret']);
+        return [$row, $key, $box];
     }
 
     // -------------------------------------------------------------------------------------------------------------
@@ -191,38 +252,79 @@ final class Gpu
 
     private function row(): ?array
     {
-        $q = $this->vault->db->prepare('SELECT * FROM gpu_workers WHERE user_id=?'); $q->execute([$this->vault->owner()]);
+        return $this->rowOf($this->owner());
+    }
+
+    /**
+     * The GPU this account shows, turns off and gives its idle minutes, as the page shows it: its own notebook while it is
+     * on, else that of an account that shares its GPU with it and is on, else its own once it has a worker token, else
+     * the first GPU shared with it. Whoever uses a shared GPU manages it as its owner does, short of its token: it can
+     * already keep it busy with requests, and one person with several accounts on one Colab starts it from any of them.
+     * @return array{id:string,name:?string} name is the other account's, null for the account itself
+     */
+    private function target(): array
+    {
+        $row = $this->row(); $self = ['id'=>$this->owner(), 'name'=>null];
+        if ($this->workerOf($row) !== null) return $self;
+        $first = null;
+        foreach ((new GpuShares($this->vault))->received($this->owner()) as $s) {
+            if ($s['state'] !== 'on') continue;
+            if ($this->workerOf($this->rowOf($s['host'])) !== null) return ['id'=>$s['host'], 'name'=>$s['name']];
+            $first ??= ['id'=>$s['host'], 'name'=>$s['name']];
+        }
+        return $row !== null && $row['token_id'] !== null ? $self : ($first ?? $self);
+    }
+
+    private function rowOf(string $userId): ?array
+    {
+        $q = $this->vault->db->prepare('SELECT * FROM gpu_workers WHERE user_id=?'); $q->execute([$userId]);
         $row = $q->fetch(); $q->closeCursor();
         return $row ?: null;
     }
 
     /**
-     * What the page shows: whether there is a token, the worker (when it is on), the idle minutes, how the pictures are
-     * saved and the queue.
+     * The worker of this row while it is on, as the page shows it: its GPU, what it does, since when, and when it turns off
+     * by itself. Null when it is off.
+     */
+    private function workerOf(?array $row): ?array
+    {
+        $state = is_string($row['state'] ?? null) ? json_decode((string)$row['state'], true) : null;
+        $alive = $row !== null && $row['seen'] !== null && time() - (int)$row['seen'] <= self::ALIVE && is_array($state) && ($state['phase'] ?? '') !== 'off';
+        if (!$alive) return null;
+        $worker = array_intersect_key($state, array_flip(['gpu','vram','phase','message','started','idle_since','engines','loaded','version','progress','making']));
+        $worker['seen'] = (int)$row['seen'];
+        // When it turns itself off if no request comes, by the idle minutes it was last told.
+        $worker['off_at'] = is_int($state['idle_since'] ?? null) ? $state['idle_since'] + (int)($row['idle_minutes'] ?? 15) * 60 : null;
+        $worker['stopping'] = $this->stopWanted($row, $state);
+        return $worker;
+    }
+
+    /**
+     * What the page shows: whether there is a token, the worker (when it is on: this account's own, or else the GPU of an
+     * account that shares it with this one, with its name), the idle minutes, how the pictures are saved, the queue, and
+     * the sharing: the accounts this GPU is offered to (shares) and those that offer theirs to this one (shared).
      */
     public function status(): array
     {
         $row = $this->row(); $now = time();
         $state = is_string($row['state'] ?? null) ? json_decode((string)$row['state'], true) : null;
-        $alive = $row !== null && $row['seen'] !== null && $now - (int)$row['seen'] <= self::ALIVE && is_array($state) && ($state['phase'] ?? '') !== 'off';
-        $idle = (int)($row['idle_minutes'] ?? 15);
-        $worker = null;
-        if ($alive) {
-            $worker = array_intersect_key($state, array_flip(['gpu','vram','phase','message','started','idle_since','engines','loaded','version','progress','making']));
-            $worker['seen'] = (int)$row['seen'];
-            // When it turns itself off if no request comes, by the idle minutes it was last told.
-            $worker['off_at'] = is_int($state['idle_since'] ?? null) ? $state['idle_since'] + $idle * 60 : null;
-            $worker['stopping'] = $this->stopWanted($row, $state);
-        }
+        $worker = $this->workerOf($row); $alive = $worker !== null;
+        $shares = new GpuShares($this->vault);
+        $shared = $shares->received($this->owner());
+        // The GPU another account shares with this one, when it is on or this account has none of its own: this account
+        // manages it (turns it off, gives its idle minutes) as that account does.
+        $target = $this->target();
+        if ($target['name'] !== null) $worker = ($w = $this->workerOf($this->rowOf($target['id']))) === null ? null : $w + ['host'=>$target['name']];
+        $idle = (int)($this->rowOf($target['id'])['idle_minutes'] ?? 15);
         // The last notebook turned itself off because Colab gave it a GPU too small for the models: the page says so
         // for a few hours, so whoever started it learns what to change.
         $last = null;
         if (!$alive && is_array($state) && ($state['ended'] ?? null) === 'gpu' && $row['seen'] !== null && $now - (int)$row['seen'] <= self::WRONG_GPU_SHOWN)
             $last = ['why'=>'gpu', 'gpu'=>(string)($state['gpu'] ?? ''), 'vram'=>is_int($state['vram'] ?? null) ? $state['vram'] : null, 'at'=>(int)$row['seen']];
         $q = $this->vault->db->prepare("SELECT status, COUNT(*) AS n FROM jobs WHERE user_id=? AND runner='gpu' AND status IN ('queued','running','cancelling') GROUP BY status");
-        $q->execute([$this->vault->owner()]); $counts = array_column($q->fetchAll(), 'n', 'status');
+        $q->execute([$this->owner()]); $counts = array_column($q->fetchAll(), 'n', 'status');
         return ['token'=>$row !== null && $row['token_id'] !== null ? ['created'=>(int)$row['created'], 'used'=>$row['used'] === null ? null : (int)$row['used']] : null,
-            'worker'=>$worker, 'last'=>$last, 'idle_minutes'=>$idle, 'idle_choices'=>self::IDLE_CHOICES,
+            'worker'=>$worker, 'last'=>$last, 'shares'=>$shares->offers($this->owner()), 'shared'=>$shared, 'host'=>$target['name'], 'idle_minutes'=>$idle, 'idle_choices'=>self::IDLE_CHOICES,
             'pictures'=>$this->pictureFormat() + ['range'=>self::JPEG_QUALITY], 'queued'=>(int)($counts['queued'] ?? 0),
             'running'=>(int)($counts['running'] ?? 0) + (int)($counts['cancelling'] ?? 0), 'notebook'=>(string)($this->config['video_notebook'] ?? self::NOTEBOOK),
             'engines'=>self::engines(), 'image_engines'=>self::imageEngines(), 'audio_engines'=>Audio::shown()['engines'], 'model3d_engines'=>Model3d::shown()['engines'], 'now'=>$now];
@@ -247,7 +349,7 @@ final class Gpu
         if ($quality === false || $quality < self::JPEG_QUALITY[0] || $quality > self::JPEG_QUALITY[1])
             throw new HttpError(422, t('Choose a JPEG quality from {min} to {max}.', ['min'=>self::JPEG_QUALITY[0], 'max'=>self::JPEG_QUALITY[1]]));
         $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET picture_jpeg=?, picture_quality=? WHERE user_id=?')->execute([$jpeg ? 1 : 0, $quality, $this->vault->owner()]);
+        $this->vault->db->prepare('UPDATE gpu_workers SET picture_jpeg=?, picture_quality=? WHERE user_id=?')->execute([$jpeg ? 1 : 0, $quality, $this->owner()]);
     }
 
     /**
@@ -264,20 +366,25 @@ final class Gpu
     public function setIdleMinutes(int $minutes): void
     {
         if (!in_array($minutes, self::IDLE_CHOICES, true)) throw new HttpError(422, t('Choose how many minutes without requests turn the GPU off.'));
-        $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET idle_minutes=? WHERE user_id=?')->execute([$minutes, $this->vault->owner()]);
+        $target = $this->target()['id'];
+        $this->ensureRow($target);
+        $this->vault->db->prepare('UPDATE gpu_workers SET idle_minutes=? WHERE user_id=?')->execute([$minutes, $target]);
     }
 
-    /** Asks the worker that is on to turn its runtime off now (it finishes the video it is making first, unless cancelled). */
+    /**
+     * Asks the worker that is on to turn its runtime off now (it finishes the video it is making first, unless cancelled):
+     * this account's own, or the one of the account whose GPU it uses (target).
+     */
     public function requestStop(): void
     {
-        $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET stop=? WHERE user_id=?')->execute([time(), $this->vault->owner()]);
+        $target = $this->target()['id'];
+        $this->ensureRow($target);
+        $this->vault->db->prepare('UPDATE gpu_workers SET stop=? WHERE user_id=?')->execute([time(), $target]);
     }
 
-    private function ensureRow(): void
+    private function ensureRow(?string $userId = null): void
     {
-        $this->vault->db->prepare('INSERT OR IGNORE INTO gpu_workers(user_id) VALUES(?)')->execute([$this->vault->owner()]);
+        $this->vault->db->prepare('INSERT OR IGNORE INTO gpu_workers(user_id) VALUES(?)')->execute([$userId ?? $this->owner()]);
     }
 
     /** A stop asked for after this session of the worker started (an older one must not turn off the next session). */
@@ -299,7 +406,7 @@ final class Gpu
     {
         $row = $this->row(); $sealed = $row['loras'] ?? null;
         if (!is_string($sealed) || $sealed === '') return [];
-        try { $list = json_decode(Crypto::open($sealed, $key, 'gpu:loras:'.$this->vault->owner()), true, 16, JSON_THROW_ON_ERROR); }
+        try { $list = json_decode(Crypto::open($sealed, $key, 'gpu:loras:'.$this->owner()), true, 16, JSON_THROW_ON_ERROR); }
         catch (\Throwable $e) { logFailure($e); return []; }
         return is_array($list) ? array_values(array_filter($list, 'is_array')) : [];
     }
@@ -342,8 +449,8 @@ final class Gpu
     private function storeLoras(array $list, string $key): void
     {
         $this->ensureRow();
-        $sealed = Crypto::seal(json_encode(array_values($list), JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES), $key, 'gpu:loras:'.$this->vault->owner());
-        $this->vault->db->prepare('UPDATE gpu_workers SET loras=CAST(? AS BLOB) WHERE user_id=?')->execute([$sealed, $this->vault->owner()]);
+        $sealed = Crypto::seal(json_encode(array_values($list), JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES), $key, 'gpu:loras:'.$this->owner());
+        $this->vault->db->prepare('UPDATE gpu_workers SET loras=CAST(? AS BLOB) WHERE user_id=?')->execute([$sealed, $this->owner()]);
     }
 
     /**
@@ -418,7 +525,7 @@ final class Gpu
         if (is_array($state['progress'] ?? null)) $clean['progress'] = array_intersect_key(array_filter($state['progress'], fn($v) => is_int($v) || is_float($v)), array_flip(['done','total']));
         $clean['phase'] ??= 'ready';
         $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET seen=?, state=? WHERE user_id=?')->execute([time(), json_encode($clean, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), $this->vault->owner()]);
+        $this->vault->db->prepare('UPDATE gpu_workers SET seen=?, state=? WHERE user_id=?')->execute([time(), json_encode($clean, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), $this->owner()]);
         $row = $this->row();
         return ['idle_minutes'=>(int)$row['idle_minutes'], 'stop'=>$this->stopWanted($row, $clean), 'now'=>time()];
     }
@@ -439,6 +546,6 @@ final class Gpu
         $state['phase'] = 'off'; $state['message'] = mb_substr($why, 0, 300);
         // Why it stopped, as a word the page can say in its language (gpu: the runtime's GPU was too small).
         $state['ended'] = preg_match('/\A[a-z]{1,20}\z/D', $code) ? $code : null;
-        $this->vault->db->prepare('UPDATE gpu_workers SET state=?, stop=0 WHERE user_id=?')->execute([json_encode($state, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), $this->vault->owner()]);
+        $this->vault->db->prepare('UPDATE gpu_workers SET state=?, stop=0 WHERE user_id=?')->execute([json_encode($state, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), $this->owner()]);
     }
 }

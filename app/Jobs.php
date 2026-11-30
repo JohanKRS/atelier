@@ -1115,6 +1115,67 @@ final class Jobs
     }
 
     /**
+     * The account a GPU request belongs to, so the worker's calls about it are read and saved with that account's key (a
+     * worker serves its own account and those that share its GPU). Null for an unknown request or one not for the GPU.
+     */
+    public function gpuOwner(string $id): ?string
+    {
+        Vault::validId($id);
+        $q = $this->vault->db->prepare("SELECT user_id FROM jobs WHERE id=? AND runner='gpu'"); $q->execute([$id]);
+        $owner = $q->fetchColumn();
+        return is_string($owner) ? $owner : null;
+    }
+
+    /**
+     * The oldest request the worker can make among the accounts it serves ($members: each account's key, by its id; its
+     * own first), taken as claimGpu takes it. The account with the oldest request waiting goes first, and the next one
+     * when that one's requests need a model or a GPU this worker doesn't have. The vault is left working for the account
+     * of the request taken (or the first one, when none).
+     * @param array<string,array{key:string}> $members
+     */
+    public function claimGpuFor(array $engines, array $members, ?int $vram = null): ?array
+    {
+        $ids = array_keys($members);
+        if (count($ids) > 1) {
+            $q = $this->vault->db->prepare("SELECT user_id FROM jobs WHERE runner='gpu' AND status='queued' AND user_id IN (".implode(',', array_fill(0, count($ids), '?')).')
+                GROUP BY user_id ORDER BY MIN(created)');
+            $q->execute($ids); $ids = $q->fetchAll(\PDO::FETCH_COLUMN);
+            if (!$ids) { $this->vault->useOwner((string)array_key_first($members)); $this->markStale(); return null; }
+        }
+        foreach ($ids as $id) {
+            $this->vault->useOwner((string)$id);
+            $job = $this->claimGpu($engines, $members[$id]['key'], $vram);
+            if ($job !== null) return $job;
+        }
+        $this->vault->useOwner((string)array_key_first($members));
+        return null;
+    }
+
+    /** queuedEngines for every account a worker serves, the oldest requests' models first. */
+    public function queuedEnginesFor(array $members): array
+    {
+        $engines = [];
+        foreach ($members as $id => $m) { $this->vault->useOwner((string)$id); $engines = array_merge($engines, $this->queuedEngines($m['key'])); }
+        $this->vault->useOwner((string)array_key_first($members));
+        return array_values(array_unique($engines));
+    }
+
+    /** recentEngine for every account a worker serves: the latest request's model among them. */
+    public function recentEngineFor(array $members): ?string
+    {
+        if (count($members) > 1) {
+            $q = $this->vault->db->prepare("SELECT user_id FROM jobs WHERE runner='gpu' AND user_id IN (".implode(',', array_fill(0, count($members), '?')).') ORDER BY created DESC, rowid DESC LIMIT 1');
+            $q->execute(array_keys($members)); $latest = $q->fetchColumn();
+            if (is_string($latest) && isset($members[$latest])) {
+                $this->vault->useOwner($latest); $engine = $this->recentEngine($members[$latest]['key']);
+                $this->vault->useOwner((string)array_key_first($members));
+                return $engine;
+            }
+        }
+        return $this->recentEngine($members[array_key_first($members)]['key']);
+    }
+
+    /**
      * The oldest request of the account that the worker can make ($engines: the models it runs; none: any), a video or
      * a picture, taken for it with the prompt and what it starts from. Null when there is none.
      */

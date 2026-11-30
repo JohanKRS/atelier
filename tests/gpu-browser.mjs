@@ -344,6 +344,62 @@ await page.locator('#edit-model').selectOption(composerModel);
 await page.locator('#edit-advanced-mode').setChecked(wasAdvanced, { force: true });
 
 await call('gpu-pictures', { jpeg: false });
+
+// Sharing the GPU with another user: the owner turns it on for them, they say yes in their own Settings › GPU and
+// then see the owner's notebook as their GPU, which they can also turn off and time from their own account.
+const ownerPassword = process.env.TEST_PASSWORD || 'new-test-password-long-enough';
+const listed = await page.evaluate(async () => (await (await fetch('index.php?action=users')).json()).users);
+for (const u of listed.filter(u => u.name === 'Visita')) await call('user-delete', { id: u.id, password: ownerPassword });
+const visitor = (await call('user-create', { name: 'Visita', password: 'visita-password-long-enough', copy_api_key: false, share_gpu: false })).user;
+await page.goto(base); await page.locator('#application').waitFor();
+await page.locator('#settings-open').click();
+await page.locator('.settings-tab[data-pane=gpu]').click();
+const shareRow = page.locator('#gpu-share-list li', { has: page.locator('strong', { hasText: /^Visita$/ }) });
+await shareRow.waitFor();
+assert.match(await shareRow.innerText(), /Não compartilhada/);
+await shareRow.locator('.switch').click();
+await page.waitForFunction(() => /Esperando o sim/.test([...document.querySelectorAll('#gpu-share-list li')].find(li => li.querySelector('strong')?.textContent === 'Visita')?.textContent || ''));
+assert.ok(await shareRow.locator('input').isChecked(), 'the switch stays on');
+await shot('settings-gpu-share', page.locator('#gpu-share-card'));
+const other = await browser.newContext({ locale: 'pt-BR', viewport: { width: 1440, height: 900 }, deviceScaleFactor: shots ? 2 : 1 });
+const guestPage = await other.newPage();
+guestPage.on('pageerror', e => { errors.push(e.message); console.error('pageerror:', e.message); });
+await guestPage.goto(base);
+await guestPage.locator('#auth-name').fill('Visita');
+await guestPage.locator('#auth-password').fill('visita-password-long-enough');
+await guestPage.locator('#auth-submit').click();
+await guestPage.locator('#application').waitFor();
+// A user without an OpenAI key starts in Settings.
+await guestPage.waitForTimeout(500);
+if (!await guestPage.locator('#settings-dialog[open]').count()) await guestPage.locator('#settings-open').click();
+await guestPage.locator('.settings-tab[data-pane=gpu]').click();
+await guestPage.locator('#gpu-shared-card').waitFor();
+assert.match(await guestPage.locator('#gpu-shared-list').innerText(), /dono[\s\S]*Diga sim/);
+assert.match(await guestPage.locator('#gpu-detail').innerText(), /dono compartilha a GPU com você/);
+assert.ok(await guestPage.locator('#gpu-share-list li', { has: guestPage.locator('strong', { hasText: /^dono$/ }) }).count() === 1, 'and it could share its own GPU too');
+await guestPage.locator('#gpu-shared-list button', { hasText: 'Usar' }).click();
+assert.match(await guestPage.locator('#confirm-dialog').innerText(), /Usar a GPU de dono\?[\s\S]*consegue ver os prompts/);
+await guestPage.locator('#confirm-yes').click();
+await guestPage.waitForFunction(() => /A GPU de dono está ligada/.test(document.querySelector('#gpu-state').textContent), null, { timeout: 20000 });
+assert.match(await guestPage.locator('#gpu-shared-list').innerText(), /os seus pedidos de GPU vão para lá também[\s\S]*Parar de usar/);
+assert.match(await guestPage.locator('#gpu-detail').innerText(), /Compartilhada por dono: daqui você também pode desligá-la/);
+assert.ok(await guestPage.locator('#gpu-stop').isVisible(), 'the user can turn it off too');
+assert.match(await guestPage.locator('#gpu-token-status').innerText(), /Sem token próprio, e nenhum é preciso para a GPU de dono/, 'without a token of its own, and needing none');
+assert.match(await guestPage.locator('#gpu-idle-note').innerText(), /Este é o tempo da GPU de dono/);
+const ownerGpu = () => page.evaluate(async () => (await fetch('index.php?action=gpu')).json());
+const idleBefore = (await ownerGpu()).idle_minutes;
+await guestPage.locator('#gpu-idle').selectOption('45');
+await guestPage.waitForFunction(() => document.querySelector('#toast-text').textContent === 'Salvo.');
+assert.equal((await ownerGpu()).idle_minutes, 45, 'the time chosen by the user is the owner\'s GPU\'s');
+await call('gpu-idle', { minutes: idleBefore });
+await shot('settings-gpu-shared', guestPage.locator('#settings-dialog'));
+await page.waitForFunction(() => /Usa esta GPU/.test([...document.querySelectorAll('#gpu-share-list li')].find(li => li.querySelector('strong')?.textContent === 'Visita')?.textContent || ''), null, { timeout: 20000 });
+await guestPage.locator('#gpu-shared-list button', { hasText: 'Parar de usar' }).click();
+await guestPage.waitForFunction(() => document.querySelector('#gpu-state').textContent === 'Desligado', null, { timeout: 20000 });
+await other.close();
+await call('user-delete', { id: visitor.id, password: ownerPassword });
+await page.keyboard.press('Escape');
+
 // Turning it off from Atelier.
 await page.goto(base); await page.locator('#application').waitFor();
 await page.locator('#model').selectOption(composerModel, { force: true }).catch(() => {});

@@ -5701,10 +5701,11 @@ $('#user-form').onsubmit = async e => {
   e.preventDefault(); setError('#settings-error');
   if ($('#user-password').value !== $('#user-confirm').value) { setError('#settings-error', t('The new user\'s passwords do not match.')); return; }
   try {
-    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, mcp: $('#user-mcp').checked, admin: $('#user-admin').checked });
+    const shareGpu = $('#user-share-gpu').checked;
+    const result = await api('user-create', { name: $('#user-name').value.trim(), password: $('#user-password').value, copy_api_key: $('#user-copy-key').checked, share_gpu: shareGpu, mcp: $('#user-mcp').checked, admin: $('#user-admin').checked });
     $('#user-form').reset(); loadUsers();
-    $('#user-created').replaceChildren(h('p', { class: 'hint' }, result.user.has_key ? t('User {name} created, with your API key. To use their library, sign out and sign in with their name and password.', { name: result.user.name })
-      : t('User {name} created. To use their library, sign out and sign in with their name and password.', { name: result.user.name })),
+    $('#user-created').replaceChildren(h('p', { class: 'hint' }, [result.user.has_key ? t('User {name} created, with your API key. To use their library, sign out and sign in with their name and password.', { name: result.user.name })
+      : t('User {name} created. To use their library, sign out and sign in with their name and password.', { name: result.user.name }), shareGpu ? t('Their GPU requests go to your GPU too (Settings › GPU).') : ''].filter(Boolean).join(' ')),
       ...(result.token ? tokenBlock(result.url, result.token) : []));
     $('#user-created').hidden = false; $('#user-created').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   } catch (err) { setError('#settings-error', err.message); }

@@ -74,6 +74,8 @@ Administrators create, edit and delete accounts in **Settings › Users**. Each 
 - **Edit** (the pencil on each row) changes the name, the administrator role and, for an account that allows it, the password. The role and the password ask for the administrator's own password. Changing who is an administrator changes nothing in anyone's library, stories, keys or MCP access: to hand the installation over, make a new administrator, sign in with it and take the role away from the old one. There is always at least one administrator; the last one can't give up the role or be deleted.
 - **Password recovery.** Every account allows an administrator to give it a new password, until it turns that off in **Settings › Name and password**. Such an account also keeps its library key sealed to a recovery key that every administrator holds, so a new password opens the same library with nothing lost, and the account's sessions end while its MCP access keeps working. The trade-off: an administrator can then open that library. An account that turns recovery off can only be opened with its own password, and a forgotten password can't be recovered. After an update from a version without recovery, each account is ready once it signs in or makes an MCP call.
 
+- **A shared GPU.** **New user** has **Use my GPU (Colab) too**, on by default: the new account's GPU requests also go to the administrator's notebook. Any account can share its GPU with others later, and each says yes in its own settings; see [Sharing the GPU with other accounts](#sharing-the-gpu-with-other-accounts).
+
 Accounts are meant for people who trust each other: there are no quotas, and `max_parallel` is shared by everyone.
 
 ## MCP
@@ -158,7 +160,17 @@ The viewer is built on [three.js](https://threejs.org) and [Spark](https://spark
 
 ### The worker token
 
-The worker token can only read the account's GPU requests (prompts, the pictures and sounds sent with them, the library videos they use and the LoRAs' links) and add videos, pictures, sounds and 3D models to its library. Like the MCP token, the server keeps an identifier and the account's key sealed with the token's secret, never the token. **Make a new token** or **Revoke** ends it at once, and a notebook that is on turns off.
+The worker token can only read the account's GPU requests (prompts, the pictures and sounds sent with them, the library videos they use and the LoRAs' links) and add videos, pictures, sounds and 3D models to its library, and the same for the accounts that use its GPU (below). Like the MCP token, the server keeps an identifier and the account's key sealed with the token's secret, never the token. **Make a new token** or **Revoke** ends it at once, and a notebook that is on turns off.
+
+### Sharing the GPU with other accounts
+
+One notebook can make the GPU requests of several accounts, the way one OpenAI key can serve a new account too. In **Settings › GPU**, **Share this GPU** lists the other accounts of the installation: turn it on for one, and that account says yes once in its own **Settings › GPU**, under **GPUs shared with you** (**Use it**, after a warning). An account that an administrator creates with **Use my GPU (Colab) too** (on by default in **New user**) starts shared with that administrator's GPU and already said yes; it can say no in its own settings.
+
+- The guest's requests wait in the same line as the host's, the oldest first whoever made it, use the host's Colab credits and go to the guest's own library. The notebook needs no change, and its log names the accounts it also serves.
+- The guest sees the host's GPU in the **GPU** chip and in **Settings › GPU**, with what it is doing, and its requests show their progress as usual. It manages that GPU as the host does: **Turn off now** and the minutes without requests (they are the host's, so they count for both). To turn it on, the notebook runs in Colab with the host's worker token in its Secrets, so one person with several accounts on one Colab starts it from whichever account they are signed in to; the guest needs no token of its own. A guest with a notebook of its own can keep using it too: whichever notebook is free takes the request.
+- The host sees each account's state: not shared, waiting for a yes, uses this GPU, said no, or said yes and starts after its next visit.
+- How the guest's key gets there: each worker token has a key pair whose secret half is sealed with the token's secret, which only the notebook has. When the guest says yes, and the next time it uses Atelier (a page, MCP) after the host makes a new token, the server seals the guest's library key to that pair's public half. So only a call with the host's worker token opens it, never the host's password or an administrator. A token made before this version gets its key pair the next time the notebook connects.
+- What the host's notebook can then read: the guest's GPU requests and what they start from (prompts, pictures, videos, sounds, LoRA links), the same as for the host's own account, and nothing else of the guest's library. The guest saying no, the host turning sharing off, a new token or **Revoke** ends it at once; a notebook that is on takes none of the guest's requests after that. Deleting either account deletes its shares.
 
 ## Moving to another folder or address
 
@@ -189,8 +201,8 @@ The threat model and what the app doesn't protect against are in [SECURITY.md](.
 ## Development and tests
 
 ```sh
-# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music, 3D models
-php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php && php tests/model3d.php
+# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music, 3D models, a shared GPU
+php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php && php tests/model3d.php && php tests/gpu_shares.php
 # JavaScript
 node tests/outpaint.mjs && node tests/lineage.mjs && node tests/pricing.mjs && node tests/video.mjs && node tests/library.mjs && node tests/clean.mjs && node tests/story.mjs && node tests/reader.mjs && node tests/comics.mjs && node tests/pack.mjs
 # The GPU worker against a local server (no GPU: test patterns, tones and small 3D files made with ffmpeg, Pillow and Python)
