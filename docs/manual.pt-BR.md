@@ -149,7 +149,7 @@ O Atelier faz vídeos com som e imagens com modelos abertos numa GPU alugada por
 
 ## Histórias
 
-A seção **Histórias** (no topo, ao lado de Imagens) escreve histórias longas com o Claude, o GPT ou o Gemini. Cada história tem três partes lado a lado: o sumário (capítulos, bíblia e planejamento), o texto do capítulo e a conversa com o escritor. A conversa é só para combinar: a história fica nos capítulos. No celular, as três partes viram abas.
+A seção **Histórias** (no topo, ao lado de Imagens) escreve histórias longas com o Claude, o GPT ou o Gemini. Cada história tem três partes lado a lado: o sumário (capítulos, bíblia e planejamento), o texto do capítulo e a conversa com o escritor. A conversa é só para combinar: a história fica nos capítulos. No celular, as três partes viram abas. No tablet em pé, o texto ocupa a largura da tela e, embaixo dele, ficam o sumário (à esquerda) e a conversa (à direita), como no visualizador de imagens; numa história ainda sem capítulos, a conversa ganha o espaço que o texto não usa. Numa coluna estreita (janela pequena, tablet deitado), os botões do capítulo (Ilustrar, Editar, Tela cheia) viram ícones em vez de passar da borda.
 
 - **Chave do Claude:** em Configurações › Chaves de API › Claude (começa com `sk-ant-`, criada em platform.claude.com). Fica cifrada como a da OpenAI. O GPT usa a chave da OpenAI que já está no app.
 - **Chave do Gemini:** em Configurações › Chaves de API › Gemini (criada em aistudio.google.com, em API keys; costuma começar com `AIza`). Fica cifrada como as outras e vale para o escritor Gemini e para as imagens com o Nano Banana. **Testar**, ao lado, confere a chave, se os modelos do app estão na conta e uma conversa curta com ferramentas (menos de um centavo), e diz o que falhou.
