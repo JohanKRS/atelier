@@ -15,6 +15,7 @@ final class Mcp
 {
     use McpStudio;
     use McpAudio;
+    use McpModel3d;
 
     public const PROTOCOLS = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
     private const LONG_TOOLS = ['generate_image','edit_image','upscale_image'];
@@ -97,7 +98,8 @@ TEXT;
                 .'the library (albums, stacks, hidden items, the trash), and the account\'s GPU on Colab, which makes minimax-h3-image pictures (with LoRAs) and videos with sound at no cost per picture, '
                 .'but only while the person has its notebook on: this server can\'t turn it on, so those requests wait in line until then (gpu_status, check_requests). '
                 .'The same GPU makes voices and songs with open models (the Audio section): list_audio_models, then make_music (a song written once; the server puts its lyrics and description in the form of the chosen model) or make_voice; '
-                .'improve_audio_prompt writes lyrics and style, and list_audio, get_audio, import_audio, edit_audio and make_audio_cover work on the tracks, their versions and music albums.',
+                .'improve_audio_prompt writes lyrics and style, and list_audio, get_audio, import_audio, edit_audio and make_audio_cover work on the tracks, their versions and music albums. '
+                .'It also turns a picture of the library into a 3D model (a textured mesh or a gaussian splat): list_3d_models, make_3d, get_3d; from text, generate_image a whole object on a plain background first.',
         ];
     }
 
@@ -172,7 +174,7 @@ TEXT;
                 'inputSchema'=>['type'=>'object','properties'=>[
                     'query'=>['type'=>'string','maxLength'=>200,'description'=>'Text to look for in prompts and labels.'],
                     'favorites_only'=>['type'=>'boolean'],
-                    'kind'=>['type'=>'string','enum'=>['image','video','all'],'description'=>'Default image.'],
+                    'kind'=>['type'=>'string','enum'=>['image','video','3d','all'],'description'=>'Default image. 3d: the 3D models (get_3d gives one).'],
                     'album_id'=>['type'=>'string','pattern'=>'^[a-f0-9]{32}$','description'=>'Only the items of this album (list_albums).'],
                     'origin'=>['type'=>'string','enum'=>Vault::ORIGINS,'description'=>'generated (made by a model), imported (brought in, or a video frame) or video.'],
                     'hidden'=>['type'=>'string','enum'=>['include','exclude','only'],'description'=>'Items hidden from the library (Ocultas): include (default), exclude or only.'],
@@ -202,6 +204,7 @@ TEXT;
                 ]]],
             ...self::studioTools(),
             ...self::audioTools(),
+            ...self::model3dTools(),
             ...self::storyTools(),
         ];
     }
@@ -260,7 +263,7 @@ TEXT;
                 'list_stories' => $this->listStories(),
                 'create_story' => $this->createStory($args),
                 'open_story' => $this->openStory($args),
-                default => $this->studioCall($name, $args, $keepalive) ?? $this->audioCall($name, $args, $keepalive) ?? $this->storyTool($name, $args, $keepalive),
+                default => $this->studioCall($name, $args, $keepalive) ?? $this->audioCall($name, $args, $keepalive) ?? $this->model3dCall($name, $args) ?? $this->storyTool($name, $args, $keepalive),
             };
         } catch (HttpError $e) {
             return self::failed($e->getMessage());
@@ -476,12 +479,13 @@ TEXT;
     /** Metadata for the client, with a download link of its own. */
     private function describe(array $item, bool $full = false): array
     {
-        $video = ($item['kind'] ?? 'image') === 'video'; $audio = ($item['kind'] ?? 'image') === 'audio';
+        $video = ($item['kind'] ?? 'image') === 'video'; $audio = ($item['kind'] ?? 'image') === 'audio'; $model = ($item['kind'] ?? 'image') === '3d';
         // A track's width and height are its cover's.
         $out = ['id'=>$item['id'],'title'=>(string)($item['title'] ?? ''),'width'=>(int)$item['width'],'height'=>(int)$item['height'],'mime'=>$item['mime'],
             'created'=>gmdate('c', (int)$item['created']),'operation'=>Vault::operation($item),'parent_id'=>Vault::lineageParent($item)]
             + ($video ? ['kind'=>'video','duration'=>round((float)($item['duration'] ?? 0), 3)] : [])
             + ($audio ? ['kind'=>'audio','duration'=>round((float)($item['duration'] ?? 0), 3)] : [])
+            + ($model ? ['kind'=>'3d','format'=>$item['format'] ?? null] : [])
             + ['download_url'=>$this->baseUrl.'mcp.php?file='.$this->vault->createLink($item['id'], $this->key, self::LINK_SECONDS),
             'download_expires'=>gmdate('c', time() + self::LINK_SECONDS)];
         if ($full) {
@@ -503,7 +507,7 @@ TEXT;
         $limit = filter_var($args['limit'] ?? 20, FILTER_VALIDATE_INT); $offset = filter_var($args['offset'] ?? 0, FILTER_VALIDATE_INT);
         if ($limit === false || $limit < 1 || $limit > 50 || $offset === false || $offset < 0) throw new HttpError(422, 'limit must be 1 to 50 and offset 0 or more.');
         $kind = $args['kind'] ?? 'image';
-        if (!in_array($kind, ['image','video','all'], true)) throw new HttpError(422, 'kind must be image, video or all.');
+        if (!in_array($kind, ['image','video','3d','all'], true)) throw new HttpError(422, 'kind must be image, video, 3d or all.');
         $hidden = $args['hidden'] ?? 'include';
         if (!in_array($hidden, ['include','exclude','only'], true)) throw new HttpError(422, 'hidden must be include, exclude or only.');
         $origin = $args['origin'] ?? null; $sort = $args['sort'] ?? 'newest';
@@ -516,7 +520,7 @@ TEXT;
         $items = array_map(fn($i) => ['id'=>$i['id'],'kind'=>$i['kind'],'title'=>$i['title'],'prompt'=>$i['prompt'],'label'=>$i['label'],'width'=>$i['width'],'height'=>$i['height'],
             'created'=>gmdate('c', $i['created']),'operation'=>$i['operation'],'parent_id'=>$i['parent'],'favorite'=>$i['favorite'],'model'=>$i['model'],'versions'=>$i['versions']]
             + ($i['hidden'] ? ['hidden'=>true] : []) + ($i['stack'] !== null ? ['stack'=>$i['stack']] : []) + ($i['deleted'] !== null ? ['trashed'=>gmdate('c', (int)$i['deleted'])] : [])
-            + ($i['kind'] === 'video' ? ['duration'=>$i['duration']] : []), $page['items']);
+            + ($i['kind'] === 'video' ? ['duration'=>$i['duration']] : []) + ($i['kind'] === '3d' ? ['format'=>$i['format']] : []), $page['items']);
         return ['content'=>[['type'=>'text','text'=>self::json(['total'=>$page['total'],'has_more'=>$page['has_more'],'images'=>$items])]]];
     }
 

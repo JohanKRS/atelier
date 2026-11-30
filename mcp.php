@@ -24,10 +24,10 @@ try {
 
     if ($method==='GET' && isset($_GET['file'])) {
         [$item,$linkKey]=$vault->linkKey((string)$_GET['file']);
-        if (in_array($item['kind']??'image',['video','audio'],true)) {
-            // A video or a track in byte ranges, as the app's player asks for them (index.php?action=video): only the chunks asked for are decrypted.
-            $audio=($item['kind']??'')==='audio';
-            $item=$audio ? $vault->audio((string)$item['id'],$linkKey) : $vault->video((string)$item['id'],$linkKey); $size=(int)$item['size'];
+        if (in_array($item['kind']??'image',['video','audio','3d'],true)) {
+            // A video, a track or a 3D model in byte ranges, as the app's player asks for them (index.php?action=video): only the chunks asked for are decrypted.
+            $audio=($item['kind']??'')==='audio'; $model=($item['kind']??'')==='3d';
+            $item=$audio ? $vault->audio((string)$item['id'],$linkKey) : ($model ? $vault->model3d((string)$item['id'],$linkKey) : $vault->video((string)$item['id'],$linkKey)); $size=(int)$item['size'];
             try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$size); }
             catch (HttpError) { sodium_memzero($linkKey); http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
             @ini_set('zlib.output_compression','0');
@@ -36,7 +36,7 @@ try {
             http_response_code($partial?206:200);
             header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
             if ($partial) header("Content-Range: bytes $first-$last/$size");
-            header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($audio ? Studio\Audio::extension((string)$item['mime']) : ($item['mime']==='video/webm'?'webm':'mp4')).'"');
+            header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.($audio ? Studio\Audio::extension((string)$item['mime']) : ($model ? (string)$item['format'] : ($item['mime']==='video/webm'?'webm':'mp4'))).'"');
             try { $vault->streamVideo($item,$first,$last,$linkKey,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
             catch (Throwable $e) { Studio\logFailure($e); }
             finally { sodium_memzero($linkKey); }

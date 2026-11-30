@@ -1,7 +1,7 @@
 """Atelier's GPU worker.
 
-Runs in a notebook on a GPU (Google Colab), takes the video, picture, voice and music requests of one Atelier account
-and sends what it makes back to its library. It only ever calls the Atelier server (gpu.php) with short requests: nothing
+Runs in a notebook on a GPU (Google Colab), takes the video, picture, voice, music and 3D requests of one Atelier
+account and sends what it makes back to its library. It only ever calls the Atelier server (gpu.php) with short requests: nothing
 on the GPU is exposed to the internet, no tunnel or proxy is used, and the models run in ComfyUI (or, for the voices, in
 servers of their own) on 127.0.0.1 inside the runtime.
 
@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = '1.3'
+VERSION = '1.4'
 USER_AGENT = 'AtelierGpuWorker/' + VERSION
 # The ComfyUI release the workflows below were written and checked against (its MiniMax H3 nodes).
 COMFY_REPO = 'https://github.com/comfyanonymous/ComfyUI'
@@ -409,7 +409,17 @@ class Comfy:
               'CheckpointLoaderSimple': 'loading', 'DualCLIPLoader': 'loading', 'AudioEncoderLoader': 'loading', 'LoadAudio': 'loading',
               'TextEncodeAceStepAudio1.5': 'planning', 'YuE2GenerateABC': 'planning', 'YuE2GenerateMusic': 'generating',
               'MiniMaxMusic3TextEncode': 'planning', 'SheetSage2AudioToABC': 'preparing', 'VAEEncodeAudio': 'encoding',
-              'CLIPTextEncode': 'encoding', 'VAEDecodeAudioTiled': 'decoding', 'SaveAudio': 'saving'}
+              'CLIPTextEncode': 'encoding', 'VAEDecodeAudioTiled': 'decoding', 'SaveAudio': 'saving',
+              # The 3D models: the object cut out (and its perspective measured), read, sampled in passes, decoded, then a
+              # mesh is remeshed, unwrapped and baked into textures (texturing), or a splat rendered once for the cover.
+              'LoadBackgroundRemovalModel': 'loading', 'CLIPVisionLoader': 'loading', 'LoadMoGeModel': 'loading',
+              'RemoveBackground': 'preparing', 'ImageCropToMask': 'preparing', 'MoGeInference': 'preparing', 'MoGeGeometryToFOV': 'preparing',
+              'TripoSplatPreprocessImage': 'preparing', 'Pixal3DConditioning': 'encoding', 'Pixal3DMultiViewConditioning': 'encoding',
+              'Trellis2Conditioning': 'encoding', 'TripoSplatConditioning': 'encoding', 'VaeDecodeStructureTrellis2': 'decoding',
+              'VaeDecodeShapeTrellis': 'decoding', 'VaeDecodeTextureTrellis': 'decoding', 'VAEDecodeTripoSplat': 'decoding',
+              'RemeshMesh': 'texturing', 'DecimateMesh': 'texturing', 'MeshSmoothNormals': 'texturing', 'UnwrapMesh': 'texturing',
+              'BakeTextureFromVoxel': 'texturing', 'BakeNormalMapFromMesh': 'texturing', 'BakeAmbientOcclusion': 'texturing',
+              'ApplyTextureToMesh': 'texturing', 'MeshToFile3D': 'saving', 'SplatToFile3D': 'saving', 'SaveGLB': 'saving', 'RenderSplat': 'saving'}
     # The nodes whose steps are the progress of a request.
     SAMPLERS = ('SamplerCustomAdvanced', 'KSampler', 'TextGenerateV2', 'YuE2GenerateMusic', 'YuE2GenerateABC')
 
@@ -418,6 +428,8 @@ class Comfy:
         self.port = port
         self.ref = ref
         self.process: subprocess.Popen | None = None
+        # The files every output node of the latest run saved, by node (a 3D model's file and its cover).
+        self.saved: dict[str, str] = {}
         self.log_path = os.path.join(os.path.dirname(root.rstrip('/')) or '.', 'comfyui.log')
 
     @property
@@ -522,9 +534,11 @@ class Comfy:
 
     def run(self, graph: dict, output: str, report, cancelled, timeout: float = JOB_TIMEOUT, what: str = 'video') -> str:
         """Runs a workflow (API format) and returns the path of the file its output node saved, or the text it shows
-        (PreviewAny). what names the result in the messages: video, picture, sound or prompt."""
+        (PreviewAny). what names the result in the messages: video, picture, sound, 3D model or prompt. The first file
+        of every output node is in self.saved afterwards."""
         if not self.alive():
             raise RuntimeError('ComfyUI is not running: ' + self.log_tail())
+        self.saved = {}
         client = uuid.uuid4().hex
         socket = None
         try:
@@ -592,23 +606,38 @@ class Comfy:
                     if name == 'execution_error':
                         raise RuntimeError(self._error(data, what))
                 raise RuntimeError(f'ComfyUI could not make the {what}: ' + self.log_tail())
-            result = (history.get('outputs') or {}).get(output, {})
+            outputs = history.get('outputs') or {}
+            result = outputs.get(output, {})
             if what == 'prompt':
                 text = result.get('text') or []
                 if not text or not isinstance(text[0], str):
                     raise RuntimeError('ComfyUI finished without the prompt: ' + self.log_tail())
                 return text[0]
-            files = result.get('images') or result.get('audio') or []
-            if not files:
+            for node, shown in outputs.items():
+                path = self._file(shown)
+                if path:
+                    self.saved[str(node)] = path
+            path = self._file(result)
+            if not path:
                 raise RuntimeError(f'ComfyUI finished without a {what}: ' + self.log_tail())
-            saved = files[0]
-            return os.path.join(self.root, saved.get('type') or 'output', saved.get('subfolder') or '', saved['filename'])
+            return path
         finally:
             if socket is not None:
                 try:
                     socket.close()
                 except Exception:
                     pass
+
+    def _file(self, shown: dict) -> str:
+        """The first file an output node saved (images, audio, a 3D file: each is a list of {filename, subfolder, type})."""
+        for key in ('images', 'audio', '3d', 'gifs', 'files'):
+            files = shown.get(key) if isinstance(shown, dict) else None
+            if isinstance(files, list) and files and isinstance(files[0], dict) and files[0].get('filename'):
+                return os.path.join(self.root, files[0].get('type') or 'output', files[0].get('subfolder') or '', files[0]['filename'])
+        for files in (shown.values() if isinstance(shown, dict) else []):
+            if isinstance(files, list) and files and isinstance(files[0], dict) and files[0].get('filename'):
+                return os.path.join(self.root, files[0].get('type') or 'output', files[0].get('subfolder') or '', files[0]['filename'])
+        return ''
 
     def _finished(self, prompt_id: str) -> bool:
         try:
@@ -625,6 +654,8 @@ class Comfy:
                 return f'The GPU ran out of memory ({node}). Try 480p, a shorter video or a GPU with more memory (A100 80 GB).'
             if what == 'sound':
                 return f'The GPU ran out of memory ({node}). Try a shorter song, the lighter quality or a GPU with more memory.'
+            if what == '3D model':
+                return f'The GPU ran out of memory ({node}). Try the standard quality, a splat model (Idol, TripoSplat) or a GPU with more memory (A100 80 GB or G4).'
             return f'The GPU ran out of memory ({node}). Try a lower quality, fewer pictures or a GPU with more memory (A100 80 GB).'
         return f'{node}: {message}'[:500]
 
@@ -2692,11 +2723,446 @@ class FakeSound(Engine):
         return path, {'seed': o.get('seed') if isinstance(o.get('seed'), int) else 1234}
 
 
+# 3D models ------------------------------------------------------------------------------------------------------------
+#
+# A picture of the library becomes a 3D model (Atelier's Model3d): a mesh (GLB with PBR textures) from Pixal3D or
+# TRELLIS.2, or a gaussian splat (SPZ) from Idol or TripoSplat. The workflows follow ComfyUI's official templates
+# (comfyui-workflow-templates: 3d_pixal3d_trellis2_image_to_model, 3d_pixal3d_multi_views,
+# 3d_idol_image_to_gaussian_splat, 3d_triposplat_image_to_gaussian_splat) node for node, without their previews; the
+# input names come from the nodes' documentation (comfyui-embedded-docs). They have not run on a real GPU yet.
+
+def glb_counts(path: str) -> dict:
+    """The faces and vertices of a GLB's triangle meshes, read from its JSON chunk (nothing is decoded)."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(20)
+            if head[:4] != b'glTF' or head[16:20] != b'JSON':
+                return {}
+            data = json.loads(f.read(int.from_bytes(head[12:16], 'little')))
+        accessors = data.get('accessors') or []
+        faces = vertices = 0
+        for mesh in data.get('meshes') or []:
+            for primitive in mesh.get('primitives') or []:
+                if primitive.get('mode', 4) != 4:
+                    continue
+                position = (primitive.get('attributes') or {}).get('POSITION')
+                count = int(accessors[position]['count']) if isinstance(position, int) and position < len(accessors) else 0
+                vertices += count
+                indices = primitive.get('indices')
+                faces += (int(accessors[indices]['count']) if isinstance(indices, int) and indices < len(accessors) else count) // 3
+        return {'faces': faces, 'vertices': vertices}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def spz_count(path: str) -> dict:
+    """The gaussians of an SPZ (Niantic's format: gzip, then a 16-byte header with the number of points)."""
+    import gzip
+    try:
+        with gzip.open(path, 'rb') as f:
+            head = f.read(16)
+        if len(head) == 16 and head[:4] == b'NGSP':
+            return {'gaussians': int.from_bytes(head[8:12], 'little')}
+    except (OSError, EOFError, ValueError):
+        pass
+    return {}
+
+
+def jpeg_url(path: str, side: int = 1536) -> str:
+    """A picture as a JPEG data URL of at most side pixels, for the model's cover."""
+    Image, _, _ = pillow()
+    with Image.open(path) as image:
+        image.load()
+        picture = Pictures.flat(image, (0, 0, 0))
+    picture.thumbnail((side, side), Image.LANCZOS)
+    out = io.BytesIO()
+    picture.save(out, 'JPEG', quality=88, optimize=True)
+    return 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()
+
+
+def fetch_views(worker: 'Worker', job: dict, folder: str, report) -> list[tuple[str, str, str]]:
+    """The pictures of a 3D request (the front one, then the extra views), saved as PNGs where LoadImage reads them:
+    (role, file name, path). A picture with transparency gets a white background; the model removes it anyway."""
+    Image, _, ImageOps = pillow()
+    os.makedirs(folder, exist_ok=True)
+    roles = list(job.get('roles') or ['front'])
+    count = int(job.get('images') or len(roles))
+    saved = []
+    for n in range(count):
+        report('preparing', n, count)
+        image = Image.open(io.BytesIO(worker.api.fetch('input', {'job': job['id'], 'index': n})))
+        image.load()
+        image = Pictures.fit(Pictures.flat(ImageOps.exif_transpose(image), (255, 255, 255)), 4)
+        name = f'atelier-{job["id"]}-{n}.png'
+        image.save(os.path.join(folder, name), 'PNG', compress_level=1)
+        saved.append((roles[n] if n < len(roles) else 'front', name, os.path.join(folder, name)))
+    return saved
+
+
+def gone(*paths: str) -> None:
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+class Model3d(Engine):
+    """A 3D model in ComfyUI. FILES: key -> (folder, name, url, GB); keys() picks those a request needs."""
+    kind = '3d'
+    comfy = True
+    FILES: dict[str, tuple[str, str, str, float]] = {}
+
+    def keys(self, options: dict) -> list[str]:
+        return list(self.FILES)
+
+    def files(self, job: dict) -> list[tuple[str, str, str, float]]:
+        return [self.FILES[k] for k in self.keys(job.get('options') or {})]
+
+    def preload(self) -> list[tuple[str, str, str, float]]:
+        return [self.FILES[k] for k in self.keys({})]
+
+    def name(self, key: str) -> str:
+        return self.FILES[key][1]
+
+    def graph(self, job: dict, views: list[tuple[str, str, str]], seed: int, prefix: str) -> tuple[dict, str, str]:
+        """The workflow, the node that saves the 3D file and the node that saves the cover."""
+        raise NotImplementedError
+
+    def counts(self, path: str) -> dict:
+        return {}
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        comfy = worker.comfy
+        views = fetch_views(worker, job, comfy.input_dir(), report)
+        try:
+            worker.make_room(self)
+            seed = (job.get('options') or {}).get('seed')
+            seed = seed if isinstance(seed, int) and seed >= 0 else random.randint(0, 2 ** 50)
+            graph, output, cover = self.graph(job, views, seed, f'atelier3d/{job["id"]}')
+            path = comfy.run(graph, output, report, cancelled, what='3D model')
+            poster = comfy.saved.get(cover)
+            extra = {'seed': seed, **self.counts(path)}
+            if poster:
+                try:
+                    extra['poster'] = jpeg_url(poster)
+                finally:
+                    gone(poster)
+            return path, extra
+        finally:
+            gone(*(p for _, _, p in views))
+
+
+BIREFNET = ('background_removal', 'birefnet.safetensors', 'https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors', 0.42)
+
+
+class Mesh3d(Model3d):
+    """Pixal3D or TRELLIS.2 (3d_pixal3d_trellis2_image_to_model, whose switch picks one): the background removed
+    (BiRefNet) and the object cut out at 1024 px, then three passes of the structure, shape and texture models (TRELLIS.2's
+    pipeline, with the template's CFG overrides), the shape remeshed into one solid, decimated, unwrapped and baked
+    into PBR textures (color, metal, roughness, normal map, ambient occlusion), saved as a GLB. Pixal3D first measures
+    the picture's perspective (MoGe) and reads it with the camera's angle; its multi-view model (3d_pixal3d_multi_views)
+    also takes the left, back and right views. The standard quality is lighter than the template's (1024 voxels, 2K
+    textures, 200 thousand faces); high is the template's (1536, 4K, 700 thousand)."""
+    min_mb = MIN_GPU_MB
+    PIXAL = 'https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/'
+    FILES = {
+        'dino': ('clip_vision', 'dino_v3_L_naf_fp32.safetensors', PIXAL + 'clip_vision/dino_v3_L_naf_fp32.safetensors', 1.13),
+        'shape_vae': ('vae', 'trellis_2_shape_vae_bf16.safetensors', PIXAL + 'vae/trellis_2_shape_vae_bf16.safetensors', 1.02),
+        'texture_vae': ('vae', 'trellis_2_texture_vae_bf16.safetensors', PIXAL + 'vae/trellis_2_texture_vae_bf16.safetensors', 0.9),
+        'birefnet': BIREFNET,
+        'moge': ('geometry_estimation', 'moge_2_vitl_normal_fp16.safetensors',
+                 'https://huggingface.co/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors', 0.63),
+        'pixal3d': ('diffusion_models', 'pixal3d_int8_convrot.safetensors', PIXAL + 'diffusion_models/pixal3d_int8_convrot.safetensors', 5.2),
+        'pixal3d_multiview': ('diffusion_models', 'pixal3d_multiview_int8_convrot.safetensors', PIXAL + 'diffusion_models/pixal3d_multiview_int8_convrot.safetensors', 5.2),
+        'trellis2': ('diffusion_models', 'trellis_2_int8_convrot.safetensors',
+                     'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/diffusion_models/trellis_2_int8_convrot.safetensors', 4.89),
+    }
+    # quality -> (voxels of the upsampled shape, texture size, most faces)
+    QUALITY = {'standard': (1024, 2048, 200000), 'high': (1536, 4096, 700000)}
+    pixal = True
+
+    def keys(self, options: dict) -> list[str]:
+        common = ['dino', 'shape_vae', 'texture_vae', 'birefnet']
+        if not self.pixal:
+            return common + ['trellis2']
+        return common + (['pixal3d_multiview'] if options.get('views') else ['moge', 'pixal3d'])
+
+    def counts(self, path: str) -> dict:
+        return glb_counts(path)
+
+    def graph(self, job: dict, views: list[tuple[str, str, str]], seed: int, prefix: str) -> tuple[dict, str, str]:
+        o = job.get('options') or {}
+        voxels, texture, faces = self.QUALITY.get(o.get('quality'), self.QUALITY['standard'])
+        multi = self.pixal and len(views) > 1
+        g: dict[str, dict] = {
+            'bg_model': {'class_type': 'LoadBackgroundRemovalModel', 'inputs': {'bg_removal_name': self.name('birefnet')}},
+            'dino': {'class_type': 'CLIPVisionLoader', 'inputs': {'clip_name': self.name('dino')}},
+            'unet': {'class_type': 'UNETLoader', 'inputs': {'unet_name': self.name(('pixal3d_multiview' if multi else 'pixal3d') if self.pixal else 'trellis2'),
+                                                            'weight_dtype': 'default'}},
+            'shape_vae': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('shape_vae')}},
+            'texture_vae': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('texture_vae')}},
+        }
+        # Each picture: its background removed and the object cut out, square, on black (TRELLIS.2 reads it framed
+        # tight, Pixal3D with a margin).
+        crops = {}
+        for n, (role, name, _) in enumerate(views):
+            g[f'load{n}'] = {'class_type': 'LoadImage', 'inputs': {'image': name}}
+            g[f'mask{n}'] = {'class_type': 'RemoveBackground', 'inputs': {'bg_removal_model': ['bg_model', 0], 'image': [f'load{n}', 0]}}
+            g[f'crop{n}'] = {'class_type': 'ImageCropToMask', 'inputs': {'images': [f'load{n}', 0], 'masks': [f'mask{n}', 0], 'width': 1024, 'height': 1024,
+                                                                          'pad_factor': 1.1 if self.pixal else 1.0, 'grow_mask': 0, 'background': '#000000'}}
+            crops[role] = [f'crop{n}', 0]
+        front = crops.get('front') or next(iter(crops.values()))
+        if multi:
+            g['condition'] = {'class_type': 'Pixal3DMultiViewConditioning', 'inputs': {'clip_vision_model': ['dino', 0], 'fov': 20.0,
+                                                                                       **{role: crop for role, crop in crops.items() if role in ('front', 'left', 'back', 'right')}}}
+        elif self.pixal:
+            g['moge_model'] = {'class_type': 'LoadMoGeModel', 'inputs': {'model_name': self.name('moge')}}
+            g['moge'] = {'class_type': 'MoGeInference', 'inputs': {'moge_model': ['moge_model', 0], 'image': front, 'resolution_level': 9, 'fov_x_degrees': 0.0,
+                                                                   'batch_size': 4, 'force_projection': True, 'apply_mask': True, 'refine_steps': 3}}
+            g['fov'] = {'class_type': 'MoGeGeometryToFOV', 'inputs': {'moge_geometry': ['moge', 0], 'axis': 'horizontal', 'unit': 'degrees'}}
+            g['condition'] = {'class_type': 'Pixal3DConditioning', 'inputs': {'clip_vision_model': ['dino', 0], 'image': front, 'camera_angle_x': ['fov', 0]}}
+        else:
+            g['condition'] = {'class_type': 'Trellis2Conditioning', 'inputs': {'clip_vision_model': ['dino', 0], 'image': front}}
+        sampler = lambda model, positive, negative, latent, s, steps, cfg, scheduler: {'class_type': 'KSampler', 'inputs': {
+            'model': model, 'seed': s % 2 ** 53, 'steps': steps, 'cfg': cfg, 'sampler_name': 'euler', 'scheduler': scheduler,
+            'positive': positive, 'negative': negative, 'latent_image': latent, 'denoise': 1.0}}
+        g.update({
+            # The template's guidance: the CFG is overridden near the end of the structure and shape passes, and rescaled.
+            'cfg_structure': {'class_type': 'CFGOverride', 'inputs': {'model': ['unet', 0], 'cfg': 1.0, 'start_percent': 0.667, 'end_percent': 1.0}},
+            'cfg_shape': {'class_type': 'CFGOverride', 'inputs': {'model': ['unet', 0], 'cfg': 1.0, 'start_percent': 0.769, 'end_percent': 1.0}},
+            'rescale_structure': {'class_type': 'RescaleCFG', 'inputs': {'model': ['cfg_structure', 0], 'multiplier': 0.7}},
+            'rescale_shape': {'class_type': 'RescaleCFG', 'inputs': {'model': ['cfg_shape', 0], 'multiplier': 0.5}},
+            'sampling': {'class_type': 'ModelSamplingSD3', 'inputs': {'model': ['rescale_structure', 0], 'shift': 5.0}},
+            'empty': {'class_type': 'EmptyTrellis2LatentStructure', 'inputs': {'batch_size': 1}},
+            'structure': sampler(['sampling', 0], ['condition', 0], ['condition', 1], ['empty', 0], seed, 12, 7.5, 'normal'),
+            'voxels': {'class_type': 'VaeDecodeStructureTrellis2', 'inputs': {'samples': ['structure', 0], 'vae': ['shape_vae', 0], 'resolution': '32'}},
+            'shape_stage': {'class_type': 'Trellis2ShapeStage', 'inputs': {'positive': ['condition', 0], 'negative': ['condition', 1], 'voxel': ['voxels', 0]}},
+            'shape': sampler(['rescale_shape', 0], ['shape_stage', 0], ['shape_stage', 1], ['shape_stage', 2], seed + 1, 20, 7.5, 'normal'),
+            'upsample_stage': {'class_type': 'Trellis2UpsampleStage', 'inputs': {'positive': ['shape_stage', 0], 'negative': ['shape_stage', 1], 'shape_latent': ['shape', 0],
+                                                                               'vae': ['shape_vae', 0], 'target_resolution': voxels}},
+            'upsample': sampler(['rescale_shape', 0], ['upsample_stage', 0], ['upsample_stage', 1], ['upsample_stage', 2], seed + 1, 12, 7.5, 'simple'),
+            'mesh': {'class_type': 'VaeDecodeShapeTrellis', 'inputs': {'samples': ['upsample', 0], 'vae': ['shape_vae', 0]}},
+            'texture_stage': {'class_type': 'Trellis2TextureStage', 'inputs': {'positive': ['upsample_stage', 0], 'negative': ['upsample_stage', 1], 'shape_latent': ['upsample', 0]}},
+            'texture': sampler(['unet', 0], ['texture_stage', 0], ['texture_stage', 1], ['texture_stage', 2], seed + 2, 12, 1.0, 'normal'),
+            'colors': {'class_type': 'VaeDecodeTextureTrellis', 'inputs': {'samples': ['texture', 0], 'vae': ['texture_vae', 0], 'shape_subdivides': ['mesh', 1]}},
+            # One watertight solid (the template's settings; sign_mode is a dynamic combo whose own inputs go as sign_mode.*).
+            'remesh': {'class_type': 'RemeshMesh', 'inputs': {'mesh': ['mesh', 0], 'resolution': 768, 'sign_mode': 'solid', 'sign_mode.fill': 20.0, 'sign_mode.qef': False,
+                                                              'band': 1.0, 'project_back': 0.0, 'fix_poles': False, 'smooth_iters': 20,
+                                                              'drop_small_components': 0.01, 'precluster_max_verts': 20000000}},
+            'decimate': {'class_type': 'DecimateMesh', 'inputs': {'mesh': ['remesh', 0], 'target_face_count': faces, 'placement_mode': 'midpoint'}},
+            'smooth': {'class_type': 'MeshSmoothNormals', 'inputs': {'mesh': ['decimate', 0], 'crease_angle': 180.0}},
+            'unwrap': {'class_type': 'UnwrapMesh', 'inputs': {'mesh': ['smooth', 0], 'segmenter': 'pec', 'resolution': texture, 'padding': 1, 'weld_distance': 0.0002}},
+            'bake': {'class_type': 'BakeTextureFromVoxel', 'inputs': {'mesh': ['unwrap', 0], 'voxel_colors': ['colors', 0], 'texture_size': texture, 'reference_mesh': ['mesh', 0]}},
+            'normals': {'class_type': 'BakeNormalMapFromMesh', 'inputs': {'low_poly': ['unwrap', 0], 'high_poly': ['remesh', 0], 'resolution': min(texture, 2048),
+                                                                          'cage_distance': 0.05, 'ignore_backfaces': True}},
+            'occlusion': {'class_type': 'BakeAmbientOcclusion', 'inputs': {'low_poly': ['unwrap', 0], 'high_poly': ['remesh', 0], 'resolution': 1024, 'samples': 64,
+                                                                           'max_distance': 0.71, 'strength': 1.0, 'bias': 0.01}},
+            'textured': {'class_type': 'ApplyTextureToMesh', 'inputs': {'mesh': ['unwrap', 0], 'base_color': ['bake', 0], 'metallic': ['bake', 1], 'roughness': ['bake', 2],
+                                                                        'occlusion': ['occlusion', 0], 'normal_map': ['normals', 0]}},
+            'final': {'class_type': 'MeshSmoothNormals', 'inputs': {'mesh': ['textured', 0], 'crease_angle': 180.0}},
+            'file': {'class_type': 'MeshToFile3D', 'inputs': {'mesh': ['final', 0]}},
+            'save': {'class_type': 'SaveGLB', 'inputs': {'mesh': ['file', 0], 'filename_prefix': prefix}},
+            # The cover until the page's viewer draws the model: the cut-out the model saw.
+            'cover': {'class_type': 'SaveImage', 'inputs': {'images': front, 'filename_prefix': prefix + '-cover'}},
+        })
+        return g, 'save', 'cover'
+
+
+class Pixal3D(Mesh3d):
+    id = 'pixal3d'
+    label = 'Pixal3D'
+    pixal = True
+
+
+class Trellis2(Mesh3d):
+    id = 'trellis2'
+    label = 'TRELLIS.2 (4B)'
+    pixal = False
+
+    def keys(self, options: dict) -> list[str]:
+        return ['dino', 'shape_vae', 'texture_vae', 'birefnet', 'trellis2']
+
+
+class Splat3d(Model3d):
+    """Idol or TripoSplat (3d_idol_image_to_gaussian_splat, 3d_triposplat_image_to_gaussian_splat: the same nodes): the
+    background removed (BiRefNet), the picture cropped square at 1024, 20 steps of dpmpp_2m at CFG 3, the splat decoded
+    with as many gaussians as asked (262144 matches the model's density; the dense quality, 1048576, fills the
+    surfaces) and saved as an SPZ, with a render from the default three-quarter view as its cover. About 7 GB at the
+    peak: a T4 or an L4 is enough."""
+    min_mb = 14000
+    REPO = ''
+    FILES: dict[str, tuple[str, str, str, float]] = {}
+    GAUSSIANS = {'standard': 262144, 'high': 1048576}
+
+    def counts(self, path: str) -> dict:
+        return spz_count(path)
+
+    def graph(self, job: dict, views: list[tuple[str, str, str]], seed: int, prefix: str) -> tuple[dict, str, str]:
+        o = job.get('options') or {}
+        name = views[0][1]
+        g = {
+            'load': {'class_type': 'LoadImage', 'inputs': {'image': name}},
+            'bg_model': {'class_type': 'LoadBackgroundRemovalModel', 'inputs': {'bg_removal_name': self.name('birefnet')}},
+            'mask': {'class_type': 'RemoveBackground', 'inputs': {'bg_removal_model': ['bg_model', 0], 'image': ['load', 0]}},
+            'picture': {'class_type': 'TripoSplatPreprocessImage', 'inputs': {'image': ['load', 0], 'mask': ['mask', 0], 'erode_radius': 1, 'size': 1024}},
+            'dino': {'class_type': 'CLIPVisionLoader', 'inputs': {'clip_name': self.name('dino')}},
+            'vae': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('vae')}},
+            'decoder': {'class_type': 'VAELoader', 'inputs': {'vae_name': self.name('decoder')}},
+            'unet': {'class_type': 'UNETLoader', 'inputs': {'unet_name': self.name('model'), 'weight_dtype': 'default'}},
+            'condition': {'class_type': 'TripoSplatConditioning', 'inputs': {'clip_vision': ['dino', 0], 'vae': ['vae', 0], 'image': ['picture', 0]}},
+            'sampler': {'class_type': 'KSampler', 'inputs': {'model': ['unet', 0], 'seed': seed % 2 ** 53, 'steps': 20, 'cfg': 3.0, 'sampler_name': 'dpmpp_2m',
+                                                             'scheduler': 'simple', 'positive': ['condition', 0], 'negative': ['condition', 1],
+                                                             'latent_image': ['condition', 2], 'denoise': 1.0}},
+            'splat': {'class_type': 'VAEDecodeTripoSplat', 'inputs': {'samples': ['sampler', 0], 'vae': ['decoder', 0],
+                                                                      'num_gaussians': self.GAUSSIANS.get(o.get('quality'), self.GAUSSIANS['standard']), 'seed': seed % 2 ** 53}},
+            'file': {'class_type': 'SplatToFile3D', 'inputs': {'splat': ['splat', 0], 'format': 'spz'}},
+            'save': {'class_type': 'SaveGLB', 'inputs': {'mesh': ['file', 0], 'filename_prefix': prefix}},
+            # One still from the default three-quarter view, on the viewer's dark gray, for the cover.
+            'render': {'class_type': 'RenderSplat', 'inputs': {'splat': ['splat', 0], 'width': 1024, 'height': 1024, 'frames': 1, 'splat_scale': 1.0, 'sharpen': 2.0,
+                                                               'headlight_shading': 0.0, 'opacity_threshold': 0.0, 'render_style': 'color', 'background': '#26282c'}},
+            'cover': {'class_type': 'SaveImage', 'inputs': {'images': ['render', 0], 'filename_prefix': prefix + '-cover'}},
+        }
+        return g, 'save', 'cover'
+
+
+class Idol(Splat3d):
+    id = 'idol'
+    label = 'Idol'
+    HF = 'https://huggingface.co/Comfy-Org/Idol/resolve/main/'
+    FILES = {
+        'model': ('diffusion_models', 'idol_fp16.safetensors', HF + 'diffusion_models/idol_fp16.safetensors', 0.71),
+        'dino': ('clip_vision', 'dino_v3_vit_h_bf16.safetensors', HF + 'clip_vision/dino_v3_vit_h_bf16.safetensors', 1.57),
+        'decoder': ('vae', 'idol_decoder_fp16.safetensors', HF + 'vae/idol_decoder_fp16.safetensors', 0.55),
+        'vae': ('vae', 'flux2-vae.safetensors', HF + 'vae/flux2-vae.safetensors', 0.32),
+        'birefnet': BIREFNET,
+    }
+
+
+class TripoSplat(Splat3d):
+    id = 'triposplat'
+    label = 'TripoSplat'
+    HF = 'https://huggingface.co/VAST-AI/TripoSplat/resolve/main/'
+    FILES = {
+        'model': ('diffusion_models', 'triposplat_fp16.safetensors', HF + 'diffusion_models/triposplat_fp16.safetensors', 0.71),
+        'dino': ('clip_vision', 'dino_v3_vit_h.safetensors', HF + 'clip_vision/dino_v3_vit_h.safetensors', 1.57),
+        'decoder': ('vae', 'triposplat_vae_decoder_fp16.safetensors', HF + 'vae/triposplat_vae_decoder_fp16.safetensors', 0.55),
+        'vae': ('vae', 'flux2-vae.safetensors', HF + 'vae/flux2-vae.safetensors', 0.32),
+        'birefnet': BIREFNET,
+    }
+
+
+def fake_glb(path: str, color: tuple[float, float, float]) -> None:
+    """A small GLB: a cube of one color with its normals, as a mesh model would send (glTF 2, one buffer)."""
+    import struct
+    faces = [((1, 0, 0), [(1, -1, -1), (1, 1, -1), (1, 1, 1), (1, -1, 1)]), ((-1, 0, 0), [(-1, -1, 1), (-1, 1, 1), (-1, 1, -1), (-1, -1, -1)]),
+             ((0, 1, 0), [(-1, 1, -1), (-1, 1, 1), (1, 1, 1), (1, 1, -1)]), ((0, -1, 0), [(-1, -1, 1), (-1, -1, -1), (1, -1, -1), (1, -1, 1)]),
+             ((0, 0, 1), [(1, -1, 1), (1, 1, 1), (-1, 1, 1), (-1, -1, 1)]), ((0, 0, -1), [(-1, -1, -1), (-1, 1, -1), (1, 1, -1), (1, -1, -1)])]
+    positions, normals, indices = [], [], []
+    for normal, corners in faces:
+        start = len(positions)
+        positions += [tuple(c * 0.5 for c in corner) for corner in corners]
+        normals += [normal] * 4
+        indices += [start, start + 1, start + 2, start, start + 2, start + 3]
+    blob = b''.join(struct.pack('<3f', *p) for p in positions) + b''.join(struct.pack('<3f', *n) for n in normals) + struct.pack(f'<{len(indices)}H', *indices)
+    blob += b'\0' * (-len(blob) % 4)
+    gltf = {'asset': {'version': '2.0', 'generator': 'Atelier test'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+            'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1}, 'indices': 2, 'material': 0}]}],
+            'materials': [{'pbrMetallicRoughness': {'baseColorFactor': [*color, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.6}}],
+            'buffers': [{'byteLength': len(blob)}],
+            'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': 288}, {'buffer': 0, 'byteOffset': 288, 'byteLength': 288},
+                            {'buffer': 0, 'byteOffset': 576, 'byteLength': 72}],
+            'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 24, 'type': 'VEC3', 'min': [-0.5] * 3, 'max': [0.5] * 3},
+                          {'bufferView': 1, 'componentType': 5126, 'count': 24, 'type': 'VEC3'},
+                          {'bufferView': 2, 'componentType': 5123, 'count': 36, 'type': 'SCALAR'}]}
+    text = json.dumps(gltf).encode()
+    text += b' ' * (-len(text) % 4)
+    with open(path, 'wb') as f:
+        f.write(b'glTF' + struct.pack('<II', 2, 12 + 8 + len(text) + 8 + len(blob)))
+        f.write(struct.pack('<I', len(text)) + b'JSON' + text + struct.pack('<I', len(blob)) + b'BIN\0' + blob)
+
+
+def fake_spz(path: str, points: int, color: tuple[float, float, float]) -> None:
+    """A small SPZ (version 2): a ball of gaussians in one color, as a splat model would send."""
+    import gzip
+    import struct
+    rng = random.Random(points)
+    fraction = 12
+    positions, alphas, colors, scales, rotations = bytearray(), bytearray(), bytearray(), bytearray(), bytearray()
+    for _ in range(points):
+        while True:
+            x, y, z = (rng.uniform(-1, 1) for _ in range(3))
+            if 0 < x * x + y * y + z * z <= 1:
+                break
+        for v in (x * 0.5, y * 0.5, z * 0.5):
+            positions += (round(v * (1 << fraction)) & 0xFFFFFF).to_bytes(3, 'little')
+        alphas.append(230)
+        colors += bytes(max(0, min(255, round(((c - 0.5) / 0.282 * 0.15 + 0.5) * 255))) for c in color)
+        scales += bytes([max(0, min(255, round((math.log(0.02) + 10) * 16)))] * 3)
+        rotations += bytes([128, 128, 128])
+    data = struct.pack('<IIIBBBB', 0x5053474E, 2, points, 0, fraction, 0, 0) + positions + alphas + colors + scales + rotations
+    with gzip.open(path, 'wb') as f:
+        f.write(data)
+
+
+class Fake3d(Engine):
+    """A stand-in for a 3D model that writes a small GLB (a cube) or SPZ (a ball of gaussians) and a cover with Pillow,
+    for checking the worker and Atelier without a GPU. It downloads the pictures as the models do (digests: what it got)."""
+    kind = '3d'
+
+    def __init__(self, engine: str, steps: int = 3, pause: float = 0.2):
+        self.id = engine
+        self.label = f'Test shape ({engine})'
+        self.steps = steps
+        self.pause = pause
+        self.digests: list[str] = []
+        self.roles: list[str] = []
+
+    def make(self, worker: 'Worker', job: dict, report, cancelled) -> tuple[str, dict]:
+        Image, _, _ = pillow()
+        o = job.get('options') or {}
+        views = fetch_views(worker, job, os.path.join(worker.workdir, 'inputs'), report)
+        try:
+            self.roles = [role for role, _, _ in views]
+            self.digests = []
+            for _, _, path in views:
+                with open(path, 'rb') as f:
+                    self.digests.append(hashlib.sha256(f.read()).hexdigest())
+            if o.get('seed') == 666:
+                raise RuntimeError('The test asked this request to fail.')
+            report('loading')
+            for step in range(1, self.steps + 1):
+                time.sleep(self.pause)
+                if cancelled():
+                    raise Cancelled()
+                report('generating', step, self.steps)
+            seed = o.get('seed') if isinstance(o.get('seed'), int) else 1234
+            color = ((seed * 37) % 200 / 255 + 0.2, (seed * 91) % 200 / 255 + 0.2, (seed * 53) % 200 / 255 + 0.2)
+            splat = o.get('kind') == 'splat'
+            path = os.path.join(worker.workdir, f'shape-{job["id"]}.{"spz" if splat else "glb"}')
+            if splat:
+                fake_spz(path, 4096 if o.get('quality') == 'high' else 1024, color)
+            else:
+                fake_glb(path, color)
+            cover = os.path.join(worker.workdir, f'shape-{job["id"]}-cover.png')
+            Image.new('RGB', (512, 512), tuple(round(c * 255) for c in color)).save(cover)
+            try:
+                extra = {'seed': seed, 'poster': jpeg_url(cover), **(spz_count(path) if splat else glb_counts(path))}
+            finally:
+                gone(cover)
+            return path, extra
+        finally:
+            gone(*(p for _, _, p in views))
+
+
+MODEL3D_ENGINES = {'pixal3d': Pixal3D, 'trellis2': Trellis2, 'idol': Idol, 'triposplat': TripoSplat}
+
+
 SOUND_ENGINES = {'ace-step-15': AceStep, 'yue2': YuE2, 'minimax-music3': MiniMaxMusic3, 'stable-audio-3': StableAudio3, 'higgs-v3': Higgs3,
                  'voxcpm2': VoxCpm2, 'qwen3-tts': Qwen3Tts, 'fish-drama3': FishDrama3, 'zonos3-mini': Zonos3}
 
 
-ENGINES = {'h3': H3, 'h3-image': H3Image, **SOUND_ENGINES, 'edit': SoundEdit}
+ENGINES = {'h3': H3, 'h3-image': H3Image, **SOUND_ENGINES, 'edit': SoundEdit, **MODEL3D_ENGINES}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2864,9 +3330,9 @@ class Worker:
     def process(self, job: dict) -> None:
         o = job.get('options') or {}
         engine = self.engines.get(o.get('engine', ''))
-        kind = job.get('kind') if job.get('kind') in ('image', 'audio') else 'video'
-        picture, sound = kind == 'image', kind == 'audio'
-        making = {'image': 'picture', 'audio': 'sound', 'video': 'video'}[kind]
+        kind = job.get('kind') if job.get('kind') in ('image', 'audio', '3d') else 'video'
+        picture, sound, model = kind == 'image', kind == 'audio', kind == '3d'
+        making = {'image': 'picture', 'audio': 'sound', 'video': 'video', '3d': '3D model'}[kind]
         started = time.time()
         if picture:
             log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {job.get("operation", "generate")}, '
@@ -2874,10 +3340,13 @@ class Worker:
         elif sound:
             log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {job.get("operation") or o.get("mode")}, '
                 f'{o.get("quality") or "standard"}, {len(job.get("inputs") or [])} track(s) to start from.')
+        elif model:
+            log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} 3D ({o.get("format")}), {o.get("quality") or "standard"}, '
+                f'{job.get("images", 1)} picture(s).')
         else:
             log(f'Request {job["id"][:8]}: {engine.label if engine else o.get("engine")} {o.get("mode")}, {o.get("seconds")} s, '
                 f'{o.get("resolution")}, {o.get("quality")}.')
-        self.state.set(phase='busy', message='Making a ' + making, making=making, progress=None)
+        self.state.set(phase='busy', message='Making a ' + making, making='3d' if model else making, progress=None)
         cancel = {'wanted': False}
         last = {'at': 0.0, 'phase': None}
 
@@ -2920,6 +3389,8 @@ class Worker:
                     self.downloads.ensure(files, lambda _p, done, total: report('download', int(done // 1048576), int(total // 1048576)))
             if kind != getattr(engine, 'kind', 'video'):
                 raise RuntimeError(f'{engine.label} does not make {making}s.')
+            if model and self.comfy is not None and engine.comfy and not self.comfy.alive():
+                self.comfy.start(lambda m: self.say(m, 'busy'))
             path, extra = engine.make(self, job, report, lambda: cancel['wanted'])
             if cancel['wanted']:
                 raise Cancelled()
@@ -2932,17 +3403,22 @@ class Worker:
                 info = sound_probe(path)
                 cover = '' if engine.id == 'edit' else waveform(path, self.workdir, job['id'])
             else:
-                info = {} if picture else probe(path)
+                info = {} if picture or model else probe(path)
+            # A 3D model's cover comes from its engine (a render of a splat, the cut-out a mesh was made from).
+            cover = extra.pop('poster', '') if model else cover if sound else ''
             report('uploading', 0, 1)
             upload = self.upload(job['id'], path, report, kind)
             took = int(time.time() - started)
             result = self.api.call('finish', {'job': job['id'], 'upload': upload, 'took': took, 'gpu': self.gpu, **info, **extra,
-                                              **({'poster': cover} if sound else {} if picture else {'poster': poster(path, self.workdir)})})
+                                              **({'poster': cover} if sound or model else {} if picture else {'poster': poster(path, self.workdir)})})
             self.state.set(loaded=engine.id)
             if picture:
                 log(f'Request {job["id"][:8]} is in the library ({extra["width"]}x{extra["height"]}, made in {took} s).')
             elif sound:
                 log(f'Request {job["id"][:8]} is in the library ({info["duration"]:.1f} s, {info["sample_rate"]} Hz, made in {took} s).')
+            elif model:
+                size = ', '.join(f'{extra[k]:,} {k}' for k in ('faces', 'gaussians') if extra.get(k))
+                log(f'Request {job["id"][:8]} is in the library ({os.path.getsize(path) / 1048576:.1f} MB{", " + size if size else ""}, made in {took} s).')
             else:
                 log(f'Request {job["id"][:8]} is in the library ({info["width"]}x{info["height"]}, {info["duration"]:.1f} s, made in {took} s).')
             try:
@@ -3011,8 +3487,9 @@ class Worker:
 
 def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | None = None, civitai_token: str | None = None,
         shutdown: bool = True, engine: str = 'all', max_jobs: int | None = None, preload: bool = True) -> str:
-    """Connects to Atelier and makes its video, picture and sound requests until the runtime should turn off. Returns why
-    it stopped. engine: 'all' (every model the GPU holds), one model's id, or 'fake' (test patterns and tones, with no GPU)."""
+    """Connects to Atelier and makes its video, picture, sound and 3D requests until the runtime should turn off. Returns
+    why it stopped. engine: 'all' (every model the GPU holds), one model's id, or 'fake' (test patterns, tones and shapes,
+    with no GPU)."""
     if not url or not token:
         raise SystemExit('Give the Atelier address and the worker token (Colab: the ATELIER_URL and ATELIER_TOKEN secrets).')
     state = State()
@@ -3020,7 +3497,7 @@ def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | N
     colab = in_colab()
     base = '/content' if colab else os.path.abspath('.')
     if engine == 'fake':
-        fakes = [Fake(), FakeImage(), *(FakeSound(key) for key in SOUND_ENGINES), SoundEdit()]
+        fakes = [Fake(), FakeImage(), *(FakeSound(key) for key in SOUND_ENGINES), SoundEdit(), *(Fake3d(key) for key in MODEL3D_ENGINES)]
         worker = Worker(api, fakes, comfy=None, downloads=None, workdir=os.path.join(base, 'atelier-work'),
                         shutdown=shutdown, max_jobs=max_jobs, preload=False)
     else:
@@ -3069,7 +3546,7 @@ def run(url: str, token: str, *, comfy_dir: str | None = None, hf_token: str | N
 
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Atelier\'s GPU worker (videos, pictures, voices and music).')
+    parser = argparse.ArgumentParser(description='Atelier\'s GPU worker (videos, pictures, voices, music and 3D models).')
     parser.add_argument('--url', default=os.environ.get('ATELIER_URL', ''))
     parser.add_argument('--token', default=os.environ.get('ATELIER_TOKEN', ''))
     parser.add_argument('--comfy', default=None, help='where ComfyUI is (or goes)')

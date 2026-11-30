@@ -16,12 +16,26 @@ To update an install, replace the app files with the ones from the new zip and k
 - **Reuse and edit**: use the lyrics of a song in a new one, say the same text in another voice, clone a voice of the library, make a song again after changing its lyrics, and the **sound editor**: keep or cut out a stretch, fades and volume, saved as a new version.
 - **Settings › GPU** and the notebook: videos and pictures still need an A100 or a G4, but voices and music also run on a **T4 or an L4**, which Colab gives more easily. On those the notebook makes the voices and songs whose model fits, and the rest waits in line for a larger GPU.
 
+### 3D
+
+- **Make 3D**, a new button under a picture in the viewer (next to **Animate**): the picture becomes a 3D model made on the GPU, in the same Colab notebook as the videos, the GPU pictures and the Audio section. It works best with one whole object or character, centered, on a plain background, which the GPU removes. To make one from text, generate such a picture first.
+- **Four open models**, each shown with what it is best at, its pros and cons, the smallest GPU it runs on, its download size and its license:
+  - **Pixal3D** (Tencent ARC, MIT): a mesh, the most faithful to the picture. It can also take extra views of the same object (left, back, right; a turnaround sheet cut into views works) for a better back side. Needs an A100 or a G4.
+  - **TRELLIS.2** (Microsoft, MIT): a clean, solid mesh with good materials, and it invents a plausible back side. Needs an A100 or a G4.
+  - **Idol** (Sperid Labs, Apache 2.0) and **TripoSplat** (VAST, MIT): gaussian splats, which look the most like the picture (hair, fur, fabric) and run on a **T4 or an L4** in about a minute. Idol is sharper on drawn characters, TripoSplat on photographed objects.
+  - The meshes come as a **GLB with PBR textures** (for Blender, games, printing and AR); the splats as an **SPZ**. **Standard** quality makes a lighter file that opens well on a phone; **Maximum** (meshes) or **Dense** (splats) is the official template's full detail, with a heavier file.
+- **The 3D viewer** opens a model from the library: drag to turn it, the wheel or two fingers to zoom, the right button or two fingers to move it. **Front view**, **Stand up** (a quarter turn for a model lying down, kept), **Turn** (it spins by itself), **Save view** (what the viewer shows becomes a picture of the library with a transparent background, ready to edit, animate or use as a reference), **Use as cover**, **Download** (the GLB or SPZ), **Make again** (the same picture with another model, quality or seed) and **Details** (the model, quality, file size, faces or gaussians, the pictures it was made from and the views saved from it). The first time a model opens, the viewer draws its cover for the library.
+- **In the library**, 3D models have a **3D** filter and a **3D** mark on their tile, and can be favorited, put in albums and moved to the trash like pictures. **Requests** shows each model's progress on the GPU (cutting out the object, shaping the model, baking the textures, saving the file) and the details of a request can make it again.
+- The viewer uses [three.js](https://threejs.org) and [Spark](https://sparkjs.dev) (both MIT), bundled in `assets/vendor/` and loaded only when a 3D model opens. For them the Content-Security-Policy now also allows WebAssembly (`'wasm-unsafe-eval'`), workers from `blob:` addresses and reading `blob:` addresses the page itself made; scripts still come only from the site.
+
 ### MCP
 
 - The Audio section over MCP, with the same rules as the page: `list_audio_models`, `make_voice`, `make_music`, `improve_audio_prompt`, `edit_audio`, `import_audio`, `list_audio`, `get_audio` (a download link), `update_audio`, `make_audio_cover` and `set_audio_cover`, and music albums with `create_album` (`music: true`) and `update_album`. The lyrics and the description go to each model in its own form, as from the page.
+- 3D over MCP: `list_3d_models` (what each model makes, its pros and cons, GPU and license, and whether the GPU is on), `make_3d` (a picture of the library, with Pixal3D's extra views if wanted) and `get_3d` (the model's details, its cover and a download link). `list_images` takes `kind: 3d`, and `check_requests` follows the 3D requests like the other GPU ones.
 
 ### GPU notebook
 
+- Worker 1.4: 3D models in ComfyUI from its official templates (Pixal3D, TRELLIS.2, TripoSplat; Idol on TripoSplat's graph), with the progress of each step, a check of the GPU (meshes need an A100 or a G4, splats run on a T4 or an L4) and advice when a model runs out of memory. The 3D models download 3.6 GB (splats) to 9 GB (meshes) the first time in a session, 5 GB more for Pixal3D's extra views. Like the audio models, they have not run on a real GPU yet.
 - Worker 1.3: voices and music (music in ComfyUI from its official templates, voices each in an environment of its own, all on 127.0.0.1 inside the runtime), the sound editor with ffmpeg, and a check of each model against the GPU it got. These models have not run on a real GPU yet.
 
 ## [1.7.0] - 2026-11-26

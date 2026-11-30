@@ -180,6 +180,7 @@ from behind, looking at the sea') ?>"></textarea></label>
             <button type="button" data-origin="generated" aria-pressed="false" title="<?= e('Made here: generated, edited, expanded, upscaled') ?>"><?= e('Generated') ?></button>
             <button type="button" data-origin="imported" aria-pressed="false" title="<?= e('Brought from the computer, pasted or saved from videos') ?>"><?= e('Imported', ['ctx' => 'filter']) ?></button>
             <button type="button" data-origin="video" aria-pressed="false"><?= e('Videos') ?></button>
+            <button type="button" data-origin="3d" aria-pressed="false" title="<?= e('3D models made on the GPU') ?>">3D</button>
             <button type="button" data-origin="hidden" aria-pressed="false" aria-label="<?= e('Hidden', ['ctx' => 'filter']) ?>" title="<?= e('Hidden: items taken out of the library with Hide. They stay only here (and in the reference picker).') ?>"><span data-icon="eye-off"></span><span class="seg-text"><?= e('Hidden', ['ctx' => 'filter']) ?></span></button>
           </div>
           <button type="button" id="favorites-only" class="chip icon-only" aria-pressed="false" data-icon="star" aria-label="<?= e('Favorites only') ?>" title="<?= e('Favorites only') ?>"></button>
@@ -428,6 +429,7 @@ from behind, looking at the sea') ?>"></textarea></label>
       <div class="stage-bar" id="stage-bar">
         <button type="button" id="compare" class="chip" aria-pressed="false" hidden><span data-icon="compare"></span><span id="compare-text"><?= e('Compare') ?></span></button>
         <button type="button" id="animate-open" class="chip image-only" title="<?= e('A video with sound that starts from this image, made on your GPU (Colab).') ?>"><span data-icon="video"></span><span><?= e('Animate') ?></span></button>
+        <button type="button" id="model3d-open" class="chip image-only" title="<?= e('A 3D model of this picture (a mesh or a gaussian splat), made on your GPU (Colab). Best with one whole object on a plain background.') ?>"><span data-icon="cube"></span><span><?= e('Make 3D') ?></span></button>
         <span id="stage-meta" class="muted"></span>
         <button type="button" id="zoom-reset" class="chip" hidden title="<?= e('Fit to the screen (key 0)') ?>"><span id="zoom-text">100%</span><span><?= e('Fit') ?></span></button>
       </div>
@@ -647,6 +649,7 @@ from behind, looking at the sea') ?>"></textarea></label>
             <button type="button" id="regenerate" class="btn secondary small"><span data-icon="redo"></span><?= e('Generate again') ?></button>
             <button type="button" id="as-reference" class="btn secondary small"><span data-icon="image-plus"></span><?= e('Use as reference') ?></button>
             <button type="button" id="open-video" class="btn secondary small" hidden><span data-icon="video"></span><?= e('Open in the video') ?></button>
+            <button type="button" id="open-model" class="btn secondary small" hidden><span data-icon="cube"></span><?= e('Open the 3D model') ?></button>
             <button type="button" id="convert-jpeg" class="btn secondary small" hidden title="<?= e('Replace this PNG or WebP with a JPEG, several times smaller') ?>"><span data-icon="image"></span><?= e('Convert to JPEG') ?></button>
           </div>
           <dl id="info-details" class="details"></dl>
@@ -892,7 +895,7 @@ from behind, looking at the sea') ?>"></textarea></label>
           <ol>
             <li><?= e('Make a token here and copy it.') ?></li>
             <li><?= e('Open the notebook in Colab. In Secrets (the key on the left), add ATELIER_URL with this site\'s address and ATELIER_TOKEN with the token, with notebook access on. HF_TOKEN and CIVITAI_TOKEN are only for models and LoRAs that ask you to sign in.') ?></li>
-            <li><?= e('Choose a GPU (Runtime › Change runtime type) and Runtime › Run all. Videos and pictures need an A100 or G4; voices and music also run on a T4 or L4, which Colab gives more easily. Requests made meanwhile wait in line.') ?></li>
+            <li><?= e('Choose a GPU (Runtime › Change runtime type) and Runtime › Run all. Videos, pictures and 3D meshes need an A100 or G4; voices, music and 3D splats also run on a T4 or L4, which Colab gives more easily. Requests made meanwhile wait in line.') ?></li>
           </ol>
           <p class="hint"><?= e('In Colab Pro keep the notebook\'s tab open while you use it. An A100 80 GB uses about 7 to 15 compute units per hour, while it is on.') ?></p>
           <p class="hint" id="gpu-license"></p>

@@ -25,10 +25,12 @@ require_once __DIR__.'/Clean.php';
 require_once __DIR__.'/Picture.php';
 require_once __DIR__.'/McpStudio.php';
 require_once __DIR__.'/McpAudio.php';
+require_once __DIR__.'/McpModel3d.php';
 require_once __DIR__.'/Jobs.php';
 require_once __DIR__.'/Gpu.php';
 require_once __DIR__.'/VideoPrompt.php';
 require_once __DIR__.'/Audio.php';
+require_once __DIR__.'/Model3d.php';
 require_once __DIR__.'/Music.php';
 require_once __DIR__.'/MusicPrompt.php';
 require_once __DIR__.'/Mcp.php';
@@ -209,7 +211,9 @@ function headers(): void
     header('X-Robots-Tag: noindex, nofollow, noarchive, noimageindex');
     header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer');
     header('X-Frame-Options: DENY'); header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
-    header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    // The 3D viewer's splat renderer (Spark) compiles its WebAssembly and sorts the splats in workers made from blob: URLs,
+    // and the mesh loader (three.js) reads a GLB's textures from blob: URLs the page itself makes.
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 }
 function input(): array
 {

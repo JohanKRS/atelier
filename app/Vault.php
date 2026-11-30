@@ -416,7 +416,9 @@ final class Vault
         if ($offset < 0 || $offset % self::VIDEO_CHUNK || $length < 1 || $offset + $length > $size || ($offset + $length < $size && $length % self::VIDEO_CHUNK)) throw new HttpError(422, t('Invalid video piece.'));
         // A video, or a picture made on the GPU (takeUpload): a picture never becomes a video (finishUpload checks).
         // A sound (an audio track: finishAudio) is kept the same way.
-        if ($offset === 0 && self::videoType(substr($data, 0, 16)) === null && self::pictureType(substr($data, 0, 16)) === null && Audio::type(substr($data, 0, 16)) === null)
+        // A 3D model made on the GPU (finishModel) too.
+        if ($offset === 0 && self::videoType(substr($data, 0, 16)) === null && self::pictureType(substr($data, 0, 16)) === null && Audio::type(substr($data, 0, 16)) === null
+            && Model3d::type(substr($data, 0, 16)) === null)
             throw new HttpError(415, t('Format not supported. Use MP4, MOV or WebM for videos, and MP3, WAV, FLAC, OGG or M4A for sounds.'));
         $handle = @fopen($this->partPath($id), 'c+b');
         if (!$handle) throw new HttpError(404, t('Upload not found.'));
@@ -559,6 +561,7 @@ final class Vault
         $item = $this->image($id, $key);
         if (($item['kind'] ?? 'image') === 'video') throw new HttpError(422, t('This item is a video. Save one of its frames as an image to edit it, upscale it or use it as a reference.'));
         if (($item['kind'] ?? 'image') === 'audio') throw new HttpError(422, t('This item is a sound. Use its cover from the gallery instead.'));
+        if (($item['kind'] ?? 'image') === '3d') throw new HttpError(422, t('This item is a 3D model. Save a view of it as an image to edit it or use it as a reference.'));
         return $item;
     }
 
@@ -700,6 +703,124 @@ final class Vault
         return $this->finishAudio($id, $info, is_string($input['poster'] ?? null) ? $input['poster'] : null, $key, $extra, $album, $cover);
     }
 
+    // -----------------------------------------------------------------------------------------------------------------
+    // 3D models (Model3d): a mesh (GLB) or a gaussian splat (SPZ) made on the GPU from a picture of the library. They are
+    // kept as videos are, in encrypted 1 MiB chunks, and sent whole to the page's viewer. Their "full" image is the cover:
+    // a render of the splat or, for a mesh, the cut-out picture it was made from until the viewer draws the model and
+    // keeps that view instead (poster: 'render' or 'source'). They show in the library with the videos and images.
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /** What a 3D model made on the GPU keeps besides the file, as finishModel() takes it. */
+    private const MODEL_EXTRA = ['title','prompt','original_prompt','options','parent_ids','operation','label','job_id','generated','seed','engine','made','source_image','views'];
+
+    /**
+     * Turns a complete upload of a 3D file into a library item. $info: faces and vertices (a mesh) or gaussians (a
+     * splat), as the worker counted them; $poster: a picture as a data URL (a render, or the cut-out it was made from),
+     * or null for the picture it was made from. Repeating the call after a lost answer returns the item.
+     */
+    public function finishModel(string $id, array $info, ?string $poster, string $key, array $extra = [], ?string $album = null): array
+    {
+        self::validId($id);
+        $q = $this->db->prepare('SELECT 1 FROM images WHERE id=? AND user_id=?'); $q->execute([$id, $this->owner()]);
+        if ($q->fetchColumn()) return $this->model3d($id, $key);
+        $size = (int)$this->upload($id)['size']; $part = $this->partPath($id);
+        clearstatcache(true, $part);
+        if (self::receivedBytes((int)@filesize($part), $size) !== $size) throw new HttpError(409, t('The 3D model has not fully reached the server yet.'));
+        $handle = @fopen($part, 'rb');
+        if (!$handle) throw new HttpError(404, t('Upload not found.'));
+        try { $format = Model3d::type(substr($this->readChunk($handle, $id, 0, $size, $key), 0, 16)); } finally { fclose($handle); }
+        if ($format === null) throw new HttpError(415, t('The GPU sent a 3D file in an unknown format.'));
+        $kind = 'render';
+        if ($poster !== null && $poster !== '') {
+            $image = OpenAI::imageInput($poster);
+            $posterBytes = (string)base64_decode(substr($image['url'], strpos($image['url'], ',') + 1), true);
+            if (($extra['options']['kind'] ?? null) === 'mesh') $kind = 'source';
+        } elseif (is_string($extra['source_image'] ?? null)) {
+            $posterBytes = $this->bytes($extra['source_image'], 'full', $key, true); $kind = 'source';
+        } else $posterBytes = self::plainCover($id, (string)($extra['title'] ?? ''));
+        $dims = @getimagesizefromstring($posterBytes);
+        if (!$dims) throw new HttpError(422, t('Invalid image.'));
+        $count = static fn(string $name) => is_int($info[$name] ?? null) && $info[$name] >= 0 && $info[$name] <= 2_000_000_000 ? $info[$name] : null;
+        $meta = ['title'=>t('3D model'),'prompt'=>'','original_prompt'=>'','options'=>null,'parent_ids'=>[],'parent_id'=>null,'operation'=>'3d','label'=>null,
+            'kind'=>'3d','format'=>$format,'mime'=>Model3d::mime($format),'size'=>$size,'poster_mime'=>(string)$dims['mime'],'width'=>(int)$dims[0],'height'=>(int)$dims[1],
+            'poster'=>$kind,'tilt'=>0,'faces'=>$count('faces'),'vertices'=>$count('vertices'),'gaussians'=>$count('gaussians')];
+        $meta = array_merge($meta, array_intersect_key($extra, array_flip(self::MODEL_EXTRA)));
+        $meta['parent_id'] = null;
+        if (!@rename($part, $this->videoPath($id))) throw new HttpError(503, t('[DATA-WRITE] Could not finish the 3D model in the private folder.'));
+        try { $this->store($id, ['full'=>$posterBytes, 'thumb'=>$this->thumbnail($posterBytes)], $meta, $key, $album); }
+        catch (\Throwable $e) { @rename($this->videoPath($id), $part); throw $e; }
+        $this->db->prepare('DELETE FROM uploads WHERE id=?')->execute([$id]);
+        return $this->model3d($id, $key);
+    }
+
+    /** A 3D model of the account, trashed ones included (the trash can still show them). */
+    public function model3d(string $id, string $key): array
+    {
+        $item = $this->image($id, $key, true);
+        if (($item['kind'] ?? 'image') !== '3d' || !is_file($this->videoPath($id))) throw new HttpError(404, t('3D model not found.'));
+        return $item;
+    }
+
+    /**
+     * A new cover for a 3D model: a view the page's viewer drew (PNG, JPEG or WebP). It replaces the cut-out picture a
+     * mesh starts with, and any view chosen before.
+     */
+    public function setModelCover(string $id, string $bytes, string $key): array
+    {
+        $this->model3d($id, $key);
+        $info = @getimagesizefromstring($bytes);
+        if (!$info || !in_array($info['mime'], ['image/png', 'image/jpeg', 'image/webp'], true) || $info[0] < 16 || $info[1] < 16 || $info[0] > 4096 || $info[1] > 4096)
+            throw new HttpError(422, t('Invalid image.'));
+        $this->replaceCover($id, $bytes, $key);
+        return $this->changeMeta($id, function (array $m) use ($info): array {
+            $m['poster_mime'] = (string)$info['mime']; $m['width'] = (int)$info[0]; $m['height'] = (int)$info[1]; $m['poster'] = 'view';
+            return $m;
+        }, $key);
+    }
+
+    /** How the viewer stands a 3D model up: a quarter turn about its horizontal axis (0, 90, 180 or 270 degrees). */
+    public function setModelTilt(string $id, int $tilt, string $key): array
+    {
+        $this->model3d($id, $key);
+        if (!in_array($tilt, Model3d::TILTS, true)) throw new HttpError(422, t('Invalid rotation.'));
+        return $this->changeMeta($id, function (array $m) use ($tilt): array { $m['tilt'] = $tilt; return $m; }, $key);
+    }
+
+    /** A view of a 3D model drawn by the page's viewer, kept as an image that links back to the model. */
+    public function viewImage(string $bytes, string $modelId, string $key): array
+    {
+        $model = $this->model3d($modelId, $key);
+        if ($model['deleted'] !== null) throw new HttpError(404, t('3D model not found.'));
+        $title = mb_substr(t('View of {title}', ['title'=>(string)($model['title'] ?? t('3D model'))]), 0, 160);
+        return $this->saveImage($bytes, ['title'=>$title,'prompt'=>'','original_prompt'=>'','options'=>null,'parent_ids'=>[$model['id']],'parent_id'=>null,
+            'operation'=>'view','label'=>null,'source'=>['model_id'=>$model['id']]], $key);
+    }
+
+    /** The views saved from a 3D model, newest first. */
+    public function modelViews(string $modelId, string $key): array
+    {
+        self::validId($modelId);
+        $all = $this->catalog($key); $versions = [];
+        foreach ($all as $it) if ($it['deleted'] === null) $versions[$it['root']] = ($versions[$it['root']] ?? 0) + 1;
+        $views = array_values(array_filter($all, fn($it) => $it['deleted'] === null && ($it['source']['model_id'] ?? null) === $modelId));
+        return array_map(fn($it) => $this->summary($it, $versions[$it['root']] ?? 0), $views);
+    }
+
+    /** Writes a new cover (full and thumbnail) of an item in place, both or neither. */
+    private function replaceCover(string $id, string $bytes, string $key): void
+    {
+        $thumb = $this->thumbnail($bytes);
+        $temps = [];
+        try {
+            foreach (['full'=>$bytes, 'thumb'=>$thumb] as $variant => $content) {
+                $path = "$this->dir/blobs/$id-$variant.enc"; $temp = "$path.".bin2hex(random_bytes(6)).'.tmp';
+                if (file_put_contents($temp, Crypto::seal($content, $key, "$id:$variant"), LOCK_EX) === false) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
+                $temps[$path] = $temp;
+            }
+            foreach ($temps as $path => $temp) if (!@rename($temp, $path)) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
+        } finally { foreach ($temps as $temp) @unlink($temp); }
+    }
+
     /**
      * The cover a version of a track keeps: the picture chosen for the track (its bytes and the image's id), or nothing
      * when the track has only the waveform or a plain cover, which a version draws again. @return array{0:?string,1:?string}
@@ -749,16 +870,7 @@ final class Vault
         } else $bytes = self::plainCover($id, (string)($track['title'] ?? ''));
         $info = getimagesizefromstring($bytes);
         if (!$info) throw new HttpError(422, t('Invalid image.'));
-        $thumb = $this->thumbnail($bytes);
-        $temps = [];
-        try {
-            foreach (['full'=>$bytes, 'thumb'=>$thumb] as $variant => $content) {
-                $path = "$this->dir/blobs/$id-$variant.enc"; $temp = "$path.".bin2hex(random_bytes(6)).'.tmp';
-                if (file_put_contents($temp, Crypto::seal($content, $key, "$id:$variant"), LOCK_EX) === false) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
-                $temps[$path] = $temp;
-            }
-            foreach ($temps as $path => $temp) if (!@rename($temp, $path)) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
-        } finally { foreach ($temps as $temp) @unlink($temp); }
+        $this->replaceCover($id, $bytes, $key);
         return $this->changeMeta($id, function (array $m) use ($info, $imageId): array {
             $m['poster_mime'] = (string)$info['mime']; $m['width'] = (int)$info[0]; $m['height'] = (int)$info[1]; $m['cover_image'] = $imageId;
             return $m;
@@ -825,13 +937,17 @@ final class Vault
         return $this->decode($r, $key);
     }
 
-    /** An item for the viewer. A frame whose video is in the trash or was deleted no longer links back to it. */
+    /**
+     * An item for the viewer. A frame whose video, or a view whose 3D model, is in the trash or was deleted no longer
+     * links back to it.
+     */
     public function detail(string $id, string $key): array
     {
         $item = $this->image($id, $key);
-        if (is_string($item['source']['video_id'] ?? null)) {
-            $q = $this->db->prepare('SELECT 1 FROM images WHERE id=? AND user_id=? AND deleted IS NULL'); $q->execute([$item['source']['video_id'], $this->owner()]);
-            if (!$q->fetchColumn()) $item['source']['video_id'] = null;
+        foreach (['video_id', 'model_id'] as $link) {
+            if (!is_string($item['source'][$link] ?? null)) continue;
+            $q = $this->db->prepare('SELECT 1 FROM images WHERE id=? AND user_id=? AND deleted IS NULL'); $q->execute([$item['source'][$link], $this->owner()]);
+            if (!$q->fetchColumn()) $item['source'][$link] = null;
         }
         return $item;
     }
@@ -893,11 +1009,11 @@ final class Vault
         return $items;
     }
 
-    /** What an item is: an image, a video or an audio track. */
+    /** What an item is: an image, a video, an audio track or a 3D model. */
     public static function kindOf(array $it): string
     {
         $kind = $it['kind'] ?? 'image';
-        return $kind === 'video' || $kind === 'audio' ? $kind : 'image';
+        return in_array($kind, ['video', 'audio', '3d'], true) ? $kind : 'image';
     }
 
     /** Compact listing entry: the viewer loads the full metadata separately. */
@@ -910,18 +1026,23 @@ final class Vault
             'kind'=>$kind,'hidden'=>$it['hidden'],'stack'=>$it['stack']]
             + ($timed ? ['duration'=>(float)($it['duration'] ?? 0)] : [])
             + ($kind === 'audio' ? ['mode'=>$it['mode'] ?? ($it['options']['mode'] ?? null), 'engine'=>$it['engine'] ?? ($it['options']['engine'] ?? null)] : [])
+            + ($kind === '3d' ? ['format'=>$it['format'] ?? null, 'engine'=>$it['engine'] ?? ($it['options']['engine'] ?? null)] : [])
             + (isset($it['source']) ? ['source'=>$it['source']] : []);
     }
 
     /** Orders a library view can have. "custom" is the order the owner arranged by hand; new items start at its top. */
     public const SORTS = ['newest','oldest','custom','largest','smallest','wide','tall','versions'];
-    /** Where items came from: made by the image API, brought from the device (images and saved video frames), or videos. */
-    public const ORIGINS = ['generated','imported','video'];
+    /**
+     * Where items came from: made by the image API, brought from the device (images, saved video frames and saved views
+     * of 3D models), videos, or 3D models.
+     */
+    public const ORIGINS = ['generated','imported','video','3d'];
 
     public static function origin(array $meta): string
     {
         if (($meta['kind'] ?? 'image') === 'video') return 'video';
-        return in_array(self::operation($meta), ['import','frame'], true) ? 'imported' : 'generated';
+        if (($meta['kind'] ?? 'image') === '3d') return '3d';
+        return in_array(self::operation($meta), ['import','frame','view'], true) ? 'imported' : 'generated';
     }
 
     /**
@@ -958,7 +1079,8 @@ final class Vault
             if ($members !== null && !isset($members[$it['id']])) return false;
             // The search looks at what was asked for (the prompt, as typed and as sent) and at labels such as
             // "Fotorrealista"; titles are numbers the generator gave and are left out.
-            return $search === '' || mb_stripos(($it['prompt'] ?? '')."\n".($it['original_prompt'] ?? '')."\n".($it['label'] ?? ''), $search) !== false;
+            // A 3D model has no prompt of its own: its title says what it is.
+            return $search === '' || mb_stripos(($it['prompt'] ?? '')."\n".($it['original_prompt'] ?? '')."\n".($it['label'] ?? '').($k === '3d' ? "\n".($it['title'] ?? '') : ''), $search) !== false;
         };
         // Grouped, each pile shows its newest item unless one of its items was chosen as the cover. The cover takes the
         // newest item's date, so the pile keeps its place in the date orders.
@@ -1050,7 +1172,8 @@ final class Vault
     /**
      * The whole of a library view as compact rows, enough to lay out and scroll through every tile at once:
      * [id, created, width, height, flags, versions, duration]. Flags: 1 favorite, 2 video, 4 imported
-     * (from the device or a video frame), 8 video frame, 16 in a stack, 32 hidden. Versions: how many items its pile
+     * (from the device, a video frame or a view of a 3D model), 8 video frame, 16 in a stack, 32 hidden, 64 a 3D model.
+     * Versions: how many items its pile
      * has. Prompts stay out: tiles ask for theirs as they come into view (captions()). Hidden items stay out of the
      * library unless the view asks for them (`hidden` true: only those), and so do the items of albums kept out of it.
      */
@@ -1061,8 +1184,8 @@ final class Vault
         foreach ($matched as $it) {
             $video = ($it['kind'] ?? 'image') === 'video'; $operation = self::operation($it);
             $rows[] = [$it['id'], $it['created'], (int)$it['width'], (int)$it['height'],
-                ($it['favorite'] ? 1 : 0) | ($video ? 2 : 0) | (in_array($operation, ['import','frame'], true) ? 4 : 0) | ($operation === 'frame' ? 8 : 0)
-                    | ($it['stack'] !== null ? 16 : 0) | ($it['hidden'] ? 32 : 0),
+                ($it['favorite'] ? 1 : 0) | ($video ? 2 : 0) | (in_array($operation, ['import','frame','view'], true) ? 4 : 0) | ($operation === 'frame' ? 8 : 0)
+                    | ($it['stack'] !== null ? 16 : 0) | ($it['hidden'] ? 32 : 0) | (($it['kind'] ?? 'image') === '3d' ? 64 : 0),
                 $versions[$it['pile']] ?? 0, $video ? round((float)($it['duration'] ?? 0), 3) : 0];
         }
         return ['items'=>$rows, 'total'=>count($rows)];
