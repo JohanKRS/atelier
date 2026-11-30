@@ -604,6 +604,11 @@ guest.request('cancel', {'id': waiting})
 check(guest.request('gpu-share-answer', {'host': seen['shared'][0]['host'], 'use': True})[1]['shared'][0]['state'] == 'on', 'yes again works again')
 check(request('gpu-share', {'user': made_user['user']['id'], 'on': False})[0] == 200 and guest.request('gpu')[1]['shared'] == [], 'the owner can stop sharing')
 check(request('user-delete', {'id': made_user['user']['id'], 'password': password})[0] == 200, 'the account is deleted')
+# Deleting it asked for the owner's password, which counts against the owner's 8 confirmations per 15 minutes; the
+# browser checks that follow use all of theirs, so this one is given back.
+owner_id = db.execute("SELECT id FROM users WHERE name='dono'").fetchone()[0]
+db.execute('UPDATE attempts SET count=count-1 WHERE bucket=? AND count>0', (hashlib.sha256(('confirm-password:' + owner_id).encode()).hexdigest(),))
+db.commit()
 
 # Turning off: from the page, when idle, and when the token is revoked.
 run = Run(token)
