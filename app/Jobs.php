@@ -350,6 +350,16 @@ final class Jobs
             $this->insert($id, $p, $key, 'gpu');
             return [$this->publicJob($this->find($id, $key))];
         }
+        // A 3D model again: the same pictures and options (a new seed unless one was set).
+        if ($gpu && ($source['payload']['kind'] ?? 'video') === '3d') {
+            $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+            $p = $source['payload'];
+            foreach ($p['media'] ?? [] as $m) { try { $this->vault->still((string)$m['id'], $key); } catch (HttpError) { throw new HttpError(422, t('A picture this request used is no longer in the library.')); } }
+            $p['image_ids'] = []; $p['error'] = null; unset($p['dismissed'], $p['error_kind'], $p['upload'], $p['made']);
+            if ($album !== null) { Vault::validId($album); $p['album'] = $album; }
+            $this->insert($id, $p, $key, 'gpu');
+            return [$this->publicJob($this->find($id, $key))];
+        }
         if ($gpu && ($source['payload']['kind'] ?? 'video') === 'video') {
             $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
             $p = $source['payload'];
@@ -482,7 +492,8 @@ final class Jobs
         // show the request either, the album does.
         $album = is_string($p['album'] ?? null) ? $p['album'] : null;
         return ['id'=>$r['id'],'status'=>$r['status'],'phase'=>$r['phase'] ?? null,'created'=>(int)$r['created'],'updated'=>(int)$r['updated'],
-            'prompt'=>$p['prompt'],'label'=>$p['label'] ?? null,'options'=>$p['options'],'image_ids'=>$p['image_ids'],'error'=>self::errorFor($r),'error_kind'=>$p['error_kind'] ?? null,
+            // A 3D model has no prompt: its name stands for it.
+            'prompt'=>$p['prompt'],'label'=>$p['label'] ?? (($p['kind'] ?? null) === '3d' ? ($p['title'] ?? null) : null),'options'=>$p['options'],'image_ids'=>$p['image_ids'],'error'=>self::errorFor($r),'error_kind'=>$p['error_kind'] ?? null,
             'reference_count'=>(int)($p['reference_count'] ?? count($p['references'] ?? [])),'has_mask'=>!empty($p['has_mask'] ?? $p['mask'] ?? null),'parent_ids'=>$p['parent_ids'] ?? [],
             'parent_id'=>$p['parent_id'] ?? null,'operation'=>$p['operation'] ?? (empty($p['parent_ids']) ? 'generate' : 'edit'),
             'dismissed'=>!empty($p['dismissed']),'previews'=>(int)($r['preview'] ?? 0),
@@ -501,11 +512,13 @@ final class Jobs
     private static function errorFor(array $r): ?string
     {
         if ($r['status'] === 'uncertain' && empty($r['payload']['error']) && ($r['runner'] ?? null) !== null)
-            return ($r['payload']['kind'] ?? 'video') === 'audio'
+            return ($r['payload']['kind'] ?? 'video') === '3d'
+                ? t('The GPU stopped answering while it made this 3D model: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
+                : (($r['payload']['kind'] ?? 'video') === 'audio'
                 ? t('The GPU stopped answering while it made this sound: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
                 : (($r['payload']['kind'] ?? 'video') === 'image'
                 ? t('The GPU stopped answering while it made this picture: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')
-                : t('The GPU stopped answering while it made this video: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.'));
+                : t('The GPU stopped answering while it made this video: its runtime was probably turned off or disconnected (in Colab Pro, keep the notebook\'s tab open). Make it again when the GPU is on.')));
         if ($r['status'] === 'uncertain' && empty($r['payload']['error'])) {
             // How long the process ran until its last sign of life, and what it was doing: a host limit stops it at
             // about the same time every time.
@@ -1087,6 +1100,13 @@ final class Jobs
     public function inputPicture(string $id, string $index, string $key): array
     {
         $job = $this->gpuJob($id, $key, ['running','uncertain']);
+        // A 3D model: the picture it starts from and its extra views, read from the library as they are now.
+        if (($job['payload']['kind'] ?? 'video') === '3d') {
+            $m = ctype_digit($index) ? ($job['payload']['media'][(int)$index] ?? null) : null;
+            if (!is_array($m) || ($m['kind'] ?? null) !== 'image') throw new HttpError(404, t('Image not found.'));
+            $item = $this->vault->image((string)$m['id'], $key, true);
+            return ['mime'=>(string)$item['mime'], 'bytes'=>$this->vault->bytes((string)$m['id'], 'full', $key, true)];
+        }
         if (($job['payload']['kind'] ?? 'video') !== 'image') throw new HttpError(404, t('Image not found.'));
         $p = $this->withInputs($job, $key)['payload'];
         $url = $index === 'mask' ? ($p['mask'] ?? null) : (ctype_digit($index) ? ($p['references'][(int)$index] ?? null) : null);
@@ -1110,6 +1130,9 @@ final class Jobs
             // memory it has, and a request for more stays in line for a larger GPU.
             if ($vram !== null && ($job['payload']['kind'] ?? '') === 'audio' && ($e = $job['payload']['options']['engine'] ?? '') !== 'edit' && Audio::engine((string)$e) !== null
                 && Audio::needs((string)$e, $job['payload']['options']['quality'] ?? null)['min_mb'] > $vram) continue;
+            // So does a 3D model: a mesh needs an A100, a splat fits a T4.
+            if ($vram !== null && ($job['payload']['kind'] ?? '') === '3d' && Model3d::engine((string)($job['payload']['options']['engine'] ?? '')) !== null
+                && Model3d::needs((string)$job['payload']['options']['engine'])['min_mb'] > $vram) continue;
             $u = $this->vault->db->prepare("UPDATE jobs SET status='running',phase='claimed',progress=NULL,updated=:now,started=:now WHERE id=:id AND status='queued' AND runner='gpu'");
             $u->bindValue(':now', time(), \PDO::PARAM_INT); $u->bindValue(':id', $id); $u->execute();
             if ($u->rowCount() !== 1) continue;
@@ -1131,6 +1154,16 @@ final class Jobs
                 $p['sent'] = $options['prepared']['shown'] ?? ($options['prepared']['text'] ?? null);
                 $this->savePayload((string)$id, $p, $key);
                 return ['id'=>(string)$id, 'kind'=>'audio', 'mode'=>$options['mode'], 'operation'=>$p['operation'] ?? null, 'options'=>$options, 'inputs'=>$inputs, 'created'=>(int)$job['created']];
+            }
+            // A 3D model: its options and the pictures it starts from, by their place in the list (role: front, then the
+            // extra views), to fetch with input. A picture trashed since is still sent; one deleted for good ends it.
+            if (($p['kind'] ?? 'video') === '3d') {
+                foreach ($p['media'] ?? [] as $m) {
+                    try { $this->vault->image((string)$m['id'], $key, true); }
+                    catch (HttpError) { $this->endVideo((string)$id, $p, 'failed', t('A picture this request used is no longer in the library.'), $key); continue 2; }
+                }
+                return ['id'=>(string)$id, 'kind'=>'3d', 'options'=>$p['options'], 'images'=>count($p['media'] ?? []),
+                    'roles'=>array_map(fn($m) => $m['role'], $p['media'] ?? []), 'created'=>(int)$job['created']];
             }
             // A picture: the prompt as the model reads it (kept for the details) and how many pictures to fetch.
             if (($p['kind'] ?? 'video') === 'image') {
@@ -1185,7 +1218,7 @@ final class Jobs
     {
         $job = $this->gpuJob($id, $key, ['running','uncertain']);
         $kind = $job['payload']['kind'] ?? 'video';
-        $upload = $this->vault->startUpload($size, $kind === 'image' ? self::MAX_GPU_PICTURE : ($kind === 'audio' ? Audio::MAX_BYTES : $maxBytes));
+        $upload = $this->vault->startUpload($size, match ($kind) { 'image' => self::MAX_GPU_PICTURE, 'audio' => Audio::MAX_BYTES, '3d' => Model3d::MAX_BYTES, default => $maxBytes });
         $job['payload']['upload'] = $upload;
         $this->savePayload($id, $job['payload'], $key); $this->phase($id, 'uploading');
         return $upload;
@@ -1211,6 +1244,7 @@ final class Jobs
         $job = $this->gpuJob($id, $key, ['running','uncertain','cancelling']);
         if (($job['payload']['kind'] ?? 'video') === 'image') return $this->finishPicture($id, $job, $upload, $info, $key);
         if (($job['payload']['kind'] ?? 'video') === 'audio') return $this->finishTrack($id, $job, $upload, $info, $poster, $key);
+        if (($job['payload']['kind'] ?? 'video') === '3d') return $this->finishModel($id, $job, $upload, $info, $poster, $key);
         $p = $job['payload'];
         if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
         $title = $p['label'] ?? mb_substr(preg_replace('/\s+/u', ' ', $p['prompt']) ?? '', 0, 80);
@@ -1266,6 +1300,11 @@ final class Jobs
         $error = mb_substr(trim(preg_replace('/\s+/u', ' ', $error) ?? ''), 0, 600);
         $cancelled = $cancelled || $job['status'] === 'cancelling';
         $picture = ($job['payload']['kind'] ?? 'video') === 'image';
+        if (($job['payload']['kind'] ?? 'video') === '3d') {
+            $this->endVideo($id, $job['payload'], $cancelled ? 'cancelled' : 'failed', $cancelled ? t('Cancelled. The GPU stopped making the 3D model.')
+                : ($error === '' ? t('The GPU could not make the 3D model.') : t('The GPU could not make the 3D model: {error}', ['error'=>$error])), $key);
+            return $this->publicJob($this->find($id, $key));
+        }
         if (($job['payload']['kind'] ?? 'video') === 'audio') {
             $this->endVideo($id, $job['payload'], $cancelled ? 'cancelled' : 'failed', $cancelled ? t('Cancelled. The GPU stopped making the sound.')
                 : ($error === '' ? t('The GPU could not make the sound.') : t('The GPU could not make the sound: {error}', ['error'=>$error])), $key);
@@ -1283,6 +1322,66 @@ final class Jobs
         unset($p['upload']); $p['error'] = $error;
         $q = $this->vault->db->prepare('UPDATE jobs SET payload=CAST(? AS BLOB),status=?,phase=NULL,progress=NULL,updated=? WHERE id=?');
         $q->execute([$this->sealPayload($id, $p, $key), $status, time(), $id]);
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 3D models (Model3d)
+    // -------------------------------------------------------------------------------------------------------------
+
+    /**
+     * A 3D model of a picture of the library for the GPU worker, waiting in line until it is on. $input: id, image_id (the
+     * picture: one whole object or character is best), engine, quality, seed, views (the extra views Pixal3D takes, by
+     * role: left, back, right, each a picture of the library), label, album.
+     * @return list<array> the request, as create() returns its jobs
+     */
+    public function create3d(array $input, string $key): array
+    {
+        $id = (string)($input['id'] ?? ''); Vault::validId($id);
+        $existing = $this->batch($id, 1, $key); if ($existing) return $existing;
+        $front = $this->vault->still((string)($input['image_id'] ?? ''), $key);
+        $media = [['kind'=>'image', 'role'=>'front', 'id'=>$front['id']]];
+        $views = is_array($input['views'] ?? null) ? $input['views'] : [];
+        foreach (Model3d::VIEWS as $role) {
+            if (!is_string($views[$role] ?? null) || $views[$role] === '') continue;
+            $media[] = ['kind'=>'image', 'role'=>$role, 'id'=>$this->vault->still($views[$role], $key)['id']];
+        }
+        if (array_diff(array_keys(array_filter($views, fn($v) => $v !== null && $v !== '')), Model3d::VIEWS)) throw new HttpError(422, t('The extra views are left, back and right.'));
+        $options = Model3d::options($input, array_map(fn($m) => $m['role'], array_slice($media, 1)));
+        $label = trim(preg_replace('/\s+/u', ' ', (string)($input['label'] ?? '')) ?? '');
+        $payload = ['kind'=>'3d','prompt'=>'','options'=>$options,'references'=>[],'media'=>$media,'roles'=>array_map(fn($m) => $m['role'], $media),
+            'parent_ids'=>array_values(array_unique(array_map(fn($m) => $m['id'], $media))),'mask'=>null,'parent_id'=>null,'operation'=>'3d',
+            'label'=>$label === '' ? null : mb_substr($label, 0, 200),'title'=>Model3d::title($options, (string)($front['title'] ?? '')),'image_ids'=>[],'error'=>null];
+        if (isset($input['album']) && $input['album'] !== null && $input['album'] !== '') {
+            Vault::validId((string)$input['album']);
+            if ($this->vault->albumOrigin((string)$input['album'], $key) === null) throw new HttpError(404, t('Album not found.'));
+            $payload['album'] = (string)$input['album'];
+        }
+        $this->insert($id, $payload, $key, 'gpu');
+        return [$this->publicJob($this->find($id, $key))];
+    }
+
+    /**
+     * The 3D file is complete on the server: it becomes a library item with its cover ($poster: a render of the splat,
+     * or the cut-out picture the mesh was made from) and what the worker counted in it ($info: faces and vertices of a
+     * mesh, gaussians of a splat, seed, took, gpu).
+     */
+    private function finishModel(string $id, array $job, string $upload, array $info, string $poster, string $key): array
+    {
+        $p = $job['payload'];
+        if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
+        $o = $p['options'];
+        $seed = is_int($info['seed'] ?? null) ? $info['seed'] : null;
+        $made = array_filter(['seed'=>$seed, 'seconds'=>is_int($info['took'] ?? null) ? $info['took'] : null, 'gpu'=>is_string($info['gpu'] ?? null) ? mb_substr($info['gpu'], 0, 80) : null], fn($v) => $v !== null);
+        $title = $p['label'] ?? ($p['title'] ?? Model3d::title($o));
+        $item = $this->vault->finishModel($upload, array_intersect_key($info, array_flip(['faces', 'vertices', 'gaussians'])), $poster === '' ? null : $poster, $key,
+            ['title'=>$title, 'prompt'=>'', 'original_prompt'=>'', 'options'=>['seed'=>$seed] + $o, 'parent_ids'=>$p['parent_ids'] ?? [], 'operation'=>'3d',
+             'label'=>$p['label'] ?? null, 'job_id'=>$id, 'generated'=>true, 'seed'=>$seed, 'engine'=>$o['engine'], 'made'=>$made,
+             'source_image'=>$p['media'][0]['id'] ?? null, 'views'=>array_values(array_filter(array_map(fn($m) => $m['role'] !== 'front' ? ['role'=>$m['role'], 'id'=>$m['id']] : null, $p['media'] ?? [])))],
+            is_string($p['album'] ?? null) ? $p['album'] : null);
+        $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
+        $q = $this->vault->db->prepare("UPDATE jobs SET payload=CAST(? AS BLOB),status='completed',phase=NULL,progress=NULL,updated=? WHERE id=?");
+        $q->execute([$this->sealPayload($id, $p, $key), time(), $id]);
+        return $this->publicJob($this->find($id, $key));
     }
 
     // -------------------------------------------------------------------------------------------------------------

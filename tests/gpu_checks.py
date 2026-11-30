@@ -1,5 +1,5 @@
-"""Videos, pictures, voices and songs on a GPU worker (Gpu, gpu.php, colab/atelier_worker.py), end to end against an isolated test instance, never
-production. The worker runs here with its test pattern and tone engines (ffmpeg, Pillow) instead of ComfyUI, so no GPU is needed.
+"""Videos, pictures, voices, songs and 3D models on a GPU worker (Gpu, gpu.php, colab/atelier_worker.py), end to end against an isolated test instance, never
+production. The worker runs here with its test pattern, tone and shape engines (ffmpeg, Pillow) instead of ComfyUI, so no GPU is needed.
 
     python3 tests/gpu_checks.py http://127.0.0.1:8099 <data dir> <setup token>
 
@@ -495,6 +495,76 @@ for ended in request('jobs&scope=history')[1]['jobs']:
     if ended.get('kind') == 'audio':
         request('dismiss', {'id': ended['id']})
 check(request('audio-list')[1]['tracks'] == [], 'the tracks made here leave the Audio tab')
+
+# 3D models on the worker: its test shapes (a GLB cube, an SPZ ball of gaussians) stand in for Pixal3D and Idol. The
+# picture and the extra views arrive byte for byte, the model joins the library with its cover, and the viewer's actions.
+def raw(action, **params):
+    query = '&'.join(f'{k}={v}' for k, v in params.items())
+    response = owner.client.open(f'{base}/index.php?action={action}&{query}')
+    return response.status, response.headers, response.read()
+
+
+figure = Image.new('RGB', (320, 400), (235, 235, 235))
+ImageDraw.Draw(figure).ellipse((80, 80, 240, 360), fill=(180, 60, 40))
+side = Image.new('RGB', (320, 400), (230, 230, 230))
+ImageDraw.Draw(side).rectangle((120, 80, 200, 360), fill=(180, 60, 40))
+front_id = request('import', {'data': picture_url(figure)})[1]['image']['id']
+left_id = request('import', {'data': picture_url(side)})[1]['image']['id']
+mesh_job = new_id()
+code, created = request('model3d-create', {'id': mesh_job, 'image_id': front_id, 'engine': 'pixal3d', 'quality': 'high', 'views': {'left': left_id}, 'seed': 21})
+check(code == 201 and created['job']['kind'] == '3d' and created['job']['runner'] == 'gpu' and created['job']['roles'] == ['front', 'left'], 'a 3D model waits for the GPU with its views')
+check(request('model3d-create', {'id': new_id(), 'image_id': front_id, 'engine': 'idol', 'views': {'back': left_id}})[0] == 422, 'extra views are only for Pixal3D')
+check(gpu('claim', {'engines': ['pixal3d'], 'wait': 0, 'vram': 15360}, token=token)[1]['job'] is None, 'a T4 leaves a mesh for an A100')
+fake_mesh = w.Fake3d('pixal3d', steps=2, pause=0.1)
+run = Run(token, engine=fake_mesh, max_jobs=1)
+check(run.wait() == 'done', 'the worker makes the 3D model')
+made = job(owner, mesh_job)
+check(made['status'] == 'completed' and len(made['image_ids']) == 1, 'the request is completed with its model')
+check(fake_mesh.roles == ['front', 'left'] and len(fake_mesh.digests) == 2, 'the worker gets the picture and the view, in their roles')
+model_id = made['image_ids'][0]
+detail = request(f'model3d-detail&id={model_id}')[1]
+model = detail['model']
+check(model['kind'] == '3d' and model['format'] == 'glb' and model['faces'] == 12 and model['vertices'] == 24 and model['engine'] == 'pixal3d', 'it is a GLB in the library, with its faces and vertices')
+check(model['source_image'] == front_id and model['views'] == [{'role': 'left', 'id': left_id}] and model['poster'] == 'source' and model['seed'] == 21, 'with the pictures it was made from, its seed and a cover to draw')
+status, headers, body = raw('model3d', id=model_id)
+check(status == 200 and body[:4] == b'glTF' and headers['Content-Type'] == 'model/gltf-binary' and int(headers['Content-Length']) == model['size'], 'the viewer reads the GLB')
+status, headers, body = raw('model3d', id=model_id, download=1)
+check(f'atelier-{model_id}.glb' in headers.get('Content-Disposition', ''), 'and it downloads as a .glb file')
+check(cover(model_id)[:3] == b'\xff\xd8\xff', 'its cover is a JPEG')
+rows = request('library&origin=3d')[1]['items']
+check([r[0] for r in rows] == [model_id] and rows[0][4] & 64, 'the 3D filter of the library shows it')
+check(request('model3d-tilt', {'id': model_id, 'tilt': 270})[1]['model']['tilt'] == 270 and request('model3d-tilt', {'id': model_id, 'tilt': 30})[0] == 422, 'the viewer stands it up a quarter turn')
+shot = Image.new('RGBA', (640, 480), (0, 0, 0, 0))
+ImageDraw.Draw(shot).ellipse((200, 100, 440, 380), fill=(180, 60, 40, 255))
+code, saved = request('import', {'data': picture_url(shot), 'model': model_id})
+check(code == 201 and saved['image']['source']['model_id'] == model_id and saved['image']['operation'] == 'view', 'a saved view is a picture that links to the model')
+check([v['id'] for v in request(f'model3d-detail&id={model_id}')[1]['views']] == [saved['image']['id']], 'and the model lists it')
+code, covered = request('model3d-cover', {'id': model_id, 'data': picture_url(shot.convert('RGB'), 'JPEG')})
+check(code == 200 and covered['model']['poster'] == 'view' and covered['model']['width'] == 640, 'a view becomes the cover')
+check(request('model3d-create', {'id': new_id(), 'image_id': model_id})[0] == 422, 'a 3D model is not a picture to start from')
+
+splat_job = new_id()
+request('model3d-create', {'id': splat_job, 'image_id': saved['image']['id'], 'engine': 'idol', 'quality': 'high'})
+fake_splat = w.Fake3d('idol', steps=1, pause=0.05)
+run = Run(token, engine=fake_splat, max_jobs=1)
+run.wait()
+splat = request(f'model3d-detail&id={job(owner, splat_job)["image_ids"][0]}')[1]['model']
+check(splat['format'] == 'spz' and splat['gaussians'] == 4096 and splat['poster'] == 'render', 'a splat comes back as an SPZ with its gaussians and a render as its cover')
+check(raw('model3d', id=splat['id'])[2][:2] == b'\x1f\x8b', 'the viewer reads the SPZ')
+failing = new_id()
+request('model3d-create', {'id': failing, 'image_id': front_id, 'engine': 'triposplat', 'seed': 666})
+run = Run(token, engine=w.Fake3d('triposplat', steps=1, pause=0.05), max_jobs=1)
+run.wait()
+check(job(owner, failing)['status'] == 'failed' and 'could not make the 3D model' in job(owner, failing)['error'], 'a 3D model the GPU cannot make fails with its reason')
+check(w.gpu_problem('Tesla T4', 15360, [w.Idol(), w.Pixal3D()]) == '' and 'A100' in w.gpu_problem('Tesla T4', 15360, [w.Pixal3D(), w.Trellis2()]), 'a T4 will do for the splats, not for the meshes')
+check(w.glb_counts('/nonexistent') == {} and w.spz_count('/nonexistent') == {}, 'counting a missing file gives nothing')
+for made_id in (model_id, splat['id'], saved['image']['id'], front_id, left_id):
+    request('trash', {'id': made_id})
+    request('purge', {'id': made_id})
+for ended in request('jobs&scope=history')[1]['jobs']:
+    if ended.get('kind') == '3d':
+        request('dismiss', {'id': ended['id']})
+check(request('library&origin=3d')[1]['items'] == [], 'the 3D models made here leave the library')
 
 # Turning off: from the page, when idle, and when the token is revoked.
 run = Run(token)

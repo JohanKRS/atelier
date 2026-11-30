@@ -115,7 +115,7 @@ try {
         Studio\json(['received'=>$vault->appendUpload($upload,$offset,$data,$key)]);
     }
     if ($action==='finish') {
-        $info=array_intersect_key($input,array_flip(['width','height','duration','fps','frames','audio','seed','took','gpu','planned_prompt','sample_rate','channels']));
+        $info=array_intersect_key($input,array_flip(['width','height','duration','fps','frames','audio','seed','took','gpu','planned_prompt','sample_rate','channels','faces','vertices','gaussians']));
         Studio\json(['job'=>$jobs->finishVideo((string)($input['job']??''),(string)($input['upload']??''),$info,(string)($input['poster']??''),$key)]);
     }
     if ($action==='fail') Studio\json(['job'=>$jobs->failVideo((string)($input['job']??''),(string)($input['error']??''),($input['cancelled']??false)===true,$key)]);

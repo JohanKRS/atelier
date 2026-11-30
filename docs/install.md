@@ -89,19 +89,21 @@ Generate a token in **Settings › MCP access**, or when creating an account. It
 
 Whoever has the token acts as that account, so keep it like a password. **Revoke** or **Generate a new token** invalidates the old one at once; changing the password doesn't. The server keeps only an identifier and the account's key sealed with the token's secret, never the token itself.
 
-The tools cover images (`generate_image`, `edit_image`, `upscale_image`, `list_images`, `get_image`, `import_image`, `check_requests`) and stories (`list_stories`, `create_story`, `open_story`, and the same tools the app's writer uses). Story tools only work after `open_story`, which hands the client the writer's instructions. Generated pictures come back with a preview and a download link valid for 24 hours.
+The tools cover images (`generate_image`, `edit_image`, `upscale_image`, `list_images`, `get_image`, `import_image`, `check_requests`) stories (`list_stories`, `create_story`, `open_story`, and the same tools the app's writer uses), voices and music (the Audio section) and 3D models (`list_3d_models`, `make_3d`, `get_3d`). Story tools only work after `open_story`, which hands the client the writer's instructions. Generated pictures come back with a preview and a download link valid for 24 hours.
 
-## Videos, pictures, voices and music on a GPU (Google Colab)
+## Videos, pictures, voices, music and 3D models on a GPU (Google Colab)
 
-Atelier makes videos with sound, pictures, voices and songs with open models on a GPU you rent by the hour, such as Google Colab. Nothing heavy runs on your site: a notebook on the GPU takes the account's GPU requests from `gpu.php`, makes them with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) inside the runtime and sends the results back to the library. Every call is short (a claim waits at most 20 seconds), so host limits like LiteSpeed's 120 seconds don't matter, and the GPU never needs an address of its own: no tunnel, proxy or open port, which also keeps it within Colab's rules.
+Atelier makes videos with sound, pictures, voices, songs and 3D models with open models on a GPU you rent by the hour, such as Google Colab. Nothing heavy runs on your site: a notebook on the GPU takes the account's GPU requests from `gpu.php`, makes them with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) inside the runtime and sends the results back to the library. Every call is short (a claim waits at most 20 seconds), so host limits like LiteSpeed's 120 seconds don't matter, and the GPU never needs an address of its own: no tunnel, proxy or open port, which also keeps it within Colab's rules.
 
 1. In **Settings › GPU**, press **Make a token**. It's shown once, with the site's address.
 2. Open the notebook ([`colab/atelier_gpu.ipynb`](../colab/atelier_gpu.ipynb), or **Open the notebook in Colab** in the same pane). In **Secrets** (the key on the left) add `ATELIER_URL` and `ATELIER_TOKEN`, with notebook access on. `HF_TOKEN` and `CIVITAI_TOKEN` are only needed for models and LoRAs that ask you to sign in on Hugging Face or Civitai; they stay in Colab and never reach Atelier.
-3. Choose a GPU (**Runtime › Change runtime type**) and **Runtime › Run all**. Videos and pictures need an A100 or a G4; smaller GPUs such as the L4 (22 GB) or the T4 can't hold those models. Voices and music (the **Audio** section) also run on a T4 or an L4, which Colab gives more easily: there the notebook makes the voices and songs whose model fits, and the videos and pictures wait in line for a larger GPU. A GPU too small for every model the notebook runs makes it say so and turn itself off.
+3. Choose a GPU (**Runtime › Change runtime type**) and **Runtime › Run all**. Videos and pictures need an A100 or a G4; smaller GPUs such as the L4 (22 GB) or the T4 can't hold those models. Voices and music (the **Audio** section) and the 3D splat models (Idol, TripoSplat) also run on a T4 or an L4, which Colab gives more easily: there the notebook makes what fits, and the rest waits in line for a larger GPU. The 3D mesh models (Pixal3D, TRELLIS.2) need an A100 or a G4. A GPU too small for every model the notebook runs makes it say so and turn itself off.
 
 The notebook loads the worker (`colab/atelier_worker.py`) from your server, so it always matches your version. The first start installs ComfyUI and downloads the models the waiting requests need (or the latest request's), which takes a few minutes on Colab: about 45 GB for videos (MiniMax H3 at the fast quality) and 47 GB for pictures (MiniMax H3-Image). Everything else downloads the first time a request asks for it in the session: the other video qualities and operations, the prompt expander (7 GB) and each LoRA. Requests made while the GPU is off wait in line; the page shows their progress (download, steps, upload) while the GPU works.
 
 Voices and music download the same way, on their first request: ACE-Step 1.5 about 9 GB (19 GB for XL), YuE2 4 to 5 GB, MiniMax Music 3 11 to 13 GB and Stable Audio 3 10 GB, run in ComfyUI from its official templates; each voice model (Higgs Audio v3, VoxCPM2, Qwen3-TTS, Fish Audio Drama 3, ZONOS3-Mini) a few GB more (Fish much more), in a Python environment of its own that the notebook makes the first time, also only on 127.0.0.1. These audio models follow each model's documentation and have not yet run on a real GPU.
+
+3D models also download on their first request: Pixal3D about 9 GB (5 GB more for its extra views), TRELLIS.2 9 GB, Idol and TripoSplat about 3.6 GB each. They run in ComfyUI from its official templates and have not yet run on a real GPU either.
 
 The runtime **turns itself off** (`google.colab.runtime.unassign()`) after the minutes without requests chosen in the same pane (15 by default), when someone presses **Turn off now**, when the token is revoked, or when the server stops answering. A video or picture that was being made when the runtime went away is marked **Interrupted** after 3 minutes without news. On Colab Pro, keep the notebook's tab open while you use it; only Pro+ keeps running with the browser closed. An A100 80 GB uses about 7 to 15 compute units an hour while it's on.
 
@@ -139,9 +141,24 @@ Variations work as with the other models: the directions of a varied batch are p
 
 **LoRAs** live in **Settings › GPU**: paste the link of the `.safetensors` file (on Hugging Face, the file's own link, `…/resolve/main/….safetensors` or `…/blob/main/…`; on Civitai, the version's Download link or the model page with `?modelVersionId=`), and optionally a name, the trigger words and the strength it starts at. The list is kept sealed with the account's key. The notebook downloads each LoRA the first time a request uses it in a session (into ComfyUI's `loras` folder), with `HF_TOKEN` or `CIVITAI_TOKEN` when the file asks for a sign-in.
 
+### 3D models
+
+**Make 3D**, under a picture in the viewer, turns it into a 3D model on the GPU. The picture works best as one whole object or character, centered, on a plain background (the background is removed first); for a model from text, generate such a picture first.
+
+| Model | What it makes | Smallest GPU | License |
+| --- | --- | --- | --- |
+| Pixal3D (Tencent ARC) | A GLB mesh with PBR textures, the most faithful to the picture; takes extra views (left, back, right) for a better back side | A100 or G4 | MIT |
+| TRELLIS.2 4B (Microsoft) | A GLB mesh with PBR textures, clean and solid, with a plausible back side | A100 or G4 | MIT |
+| Idol (Sperid Labs) | An SPZ gaussian splat, sharp on drawn characters and props | T4 or L4 | Apache 2.0 |
+| TripoSplat (VAST) | An SPZ gaussian splat, better on photographed objects | T4 or L4 | MIT |
+
+**Standard** quality makes a lighter file (meshes: 1024 voxels, 2K textures, up to 200 thousand faces; splats: 262 thousand gaussians); **Maximum** or **Dense** is the official template's full detail (1536 voxels, 4K textures, up to 700 thousand faces; 1 million gaussians).
+
+The viewer is built on [three.js](https://threejs.org) and [Spark](https://sparkjs.dev) (MIT), bundled in `assets/vendor/` (how is in `assets/vendor/LICENSES.md`) and loaded only when a model opens. It turns, zooms and moves the model, saves views as pictures of the library (with a transparent background), uses a view as the model's cover and downloads the GLB or SPZ file.
+
 ### The worker token
 
-The worker token can only read the account's GPU requests (prompts, the pictures and sounds sent with them, the library videos they use and the LoRAs' links) and add videos and pictures to its library. Like the MCP token, the server keeps an identifier and the account's key sealed with the token's secret, never the token. **Make a new token** or **Revoke** ends it at once, and a notebook that is on turns off.
+The worker token can only read the account's GPU requests (prompts, the pictures and sounds sent with them, the library videos they use and the LoRAs' links) and add videos, pictures, sounds and 3D models to its library. Like the MCP token, the server keeps an identifier and the account's key sealed with the token's secret, never the token. **Make a new token** or **Revoke** ends it at once, and a notebook that is on turns off.
 
 ## Moving to another folder or address
 
@@ -162,7 +179,7 @@ Keep `config.php`, your password and the data folder. Back up while no request i
 ## Privacy and security
 
 - Pictures, thumbnails, prompts, request details, references, stories and keys are encrypted at rest with XChaCha20-Poly1305. Each account's key is protected by its password with Argon2id (256 MiB) and, with MCP on, by the token's secret. IDs, times, statuses, favourites and user names stay readable in SQLite.
-- Sessions use HttpOnly, SameSite=Strict, Secure cookies, and the session's copy of the library key is sealed with a separate secret. There's CSRF protection, a strict Content-Security-Policy and `no-store` caching. Images are only served to an unlocked session; the exceptions are MCP's token address and 24-hour download links.
+- Sessions use HttpOnly, SameSite=Strict, Secure cookies, and the session's copy of the library key is sealed with a separate secret. There's CSRF protection, a strict Content-Security-Policy (scripts only from the site; the 3D viewer adds WebAssembly and `blob:` workers) and `no-store` caching. Images are only served to an unlocked session; the exceptions are MCP's token address and 24-hour download links.
 - Sign-in is rate-limited per address and overall, with a growing delay after wrong passwords and a hidden field that only bots fill in.
 - Every answer asks search engines not to index the site, and nothing in the app links outward.
 - Your prompts and pictures go to the providers you use (OpenAI, Anthropic, Google), with `store: false` where the API allows. That is **not** zero data retention: providers may keep logs under their own terms.
@@ -172,12 +189,12 @@ The threat model and what the app doesn't protect against are in [SECURITY.md](.
 ## Development and tests
 
 ```sh
-# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music
-php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php
+# PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music, 3D models
+php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php && php tests/model3d.php
 # JavaScript
 node tests/outpaint.mjs && node tests/lineage.mjs && node tests/pricing.mjs && node tests/video.mjs && node tests/library.mjs && node tests/clean.mjs && node tests/story.mjs && node tests/reader.mjs && node tests/comics.mjs && node tests/pack.mjs
-# The GPU worker against a local server (no GPU: test patterns and tones made with ffmpeg and Pillow)
-python3 tests/gpu_checks.py http://127.0.0.1:8099 "$test_data" "$test_token" && node tests/gpu-browser.mjs && node tests/audio-browser.mjs
+# The GPU worker against a local server (no GPU: test patterns, tones and small 3D files made with ffmpeg, Pillow and Python)
+python3 tests/gpu_checks.py http://127.0.0.1:8099 "$test_data" "$test_token" && node tests/gpu-browser.mjs && node tests/audio-browser.mjs && node tests/model3d-browser.mjs
 # A local server
 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8099 -t .
 ```

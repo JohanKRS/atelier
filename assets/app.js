@@ -3,8 +3,8 @@ import { t, language, locale, number } from './i18n.js';
 const assetVersion = new URL(import.meta.url).search;
 const [{ snap16, frameKind, keptArea, validateFrame, frameTooLarge, resizeFrame, panFrame, sizeFrame, centerFrame, ratioFrame, aroundFrame, resizeCrop, resizeLocked, lockedSize, holdCrop, frameView, API_LIMITS, GPU_LIMITS }, { versionNumbers, buildTree, branches, forkDepth, validSize, editSize, aspectOf, upscaleSizes },
   { estimate, usageCost, formatUsd, PRICING_CHECKED, GEMINI_PRICING_CHECKED, isGemini, setAliases, UNKNOWN_IMAGE, balanceNow, formatBalance, planningCost, planningAverage, learnedScale }, { mp4Timing, snapFps, fpsLabel, frameAt, frameTime, frameCount, timecode, megabytes, fileSize, COMMON_RATES },
-  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }, { createAudio }] =
-  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu', 'audio'].map(name => import(`./${name}.js${assetVersion}`)));
+  { justify, firstRowAt, monthMarks, railMarks }, { strips }, storyHelpers, { createStories }, readerModule, { createComics, zip }, packModule, { createVn }, { createGpu, aspectRatio }, { createAudio }, { createModel3d }] =
+  await Promise.all(['outpaint', 'lineage', 'pricing', 'video', 'library', 'clean', 'story', 'stories', 'reader', 'comics', 'pack', 'vn', 'gpu', 'audio', 'model3d'].map(name => import(`./${name}.js${assetVersion}`)));
 
 // ---------------------------------------------------------------------------
 // DOM helpers and icons
@@ -33,6 +33,7 @@ const ICONS = {
   redo: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.5H15"/>',
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
   imagePlus: '<path d="M20 11.5V17a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17V7a2.5 2.5 0 0 1 2.5-2.5H12"/><path d="m4.5 16.5 4-4a1.6 1.6 0 0 1 2.2 0l5.3 5.3"/><circle cx="9" cy="9" r="1.4"/><path d="M18 3.5v5M15.5 6h5"/>',
+  cube: '<path d="M12 3.6 19.4 7.8v8.4L12 20.4l-7.4-4.2V7.8z"/><path d="M4.8 7.9 12 12l7.2-4.1M12 12v8.2"/>',
   image: '<rect x="4" y="4.5" width="16" height="15" rx="2.5"/><circle cx="9.2" cy="9.7" r="1.6"/><path d="m4.5 17.5 4.2-4.2a1.6 1.6 0 0 1 2.2 0l1.6 1.6 2.7-2.7a1.6 1.6 0 0 1 2.2 0l2.6 2.6"/>',
   branch: '<circle cx="7" cy="5.5" r="2"/><circle cx="7" cy="18.5" r="2"/><circle cx="17" cy="8.5" r="2"/><path d="M7 7.5v9M17 10.5c0 3.6-3 4.6-8.4 6.6"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
@@ -138,7 +139,7 @@ const PRESETS = [
   { id: 'max', label: t('Maximum'), quality: 'max', complexity: 'high', thinking: 'high' },
 ];
 const PLANNING_SKIPPED = { refused: t('refused by GPT-6 Sol, made with the prompt as written'), incomplete: t('not finished, made with the prompt as written'), failed: t('failed, made with the prompt as written') };
-const OPERATION = { generate: 'Original', import: t('Imported'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), clean: t('Cleanup'), crop: t('Crop'), frame: t('Video frame'), video: t('Video') };
+const OPERATION = { generate: 'Original', import: t('Imported'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), clean: t('Cleanup'), crop: t('Crop'), frame: t('Video frame'), video: t('Video'), view: t('3D view'), '3d': t('3D model') };
 const EXPAND_PROMPT = 'Expand the image by filling only the transparent areas outside the original image. Preserve the elements, framing, details and colors of the original region. Continue the scene, lighting, perspective and textures naturally, with no borders, seams or repeated objects.';
 // A marked area sent with nothing written: the area is made again as a correct version of itself. Names no kind of image.
 const INPAINT_PROMPT = `Redo only the area marked by the mask, and nothing else. Generate that area again as a clean, correct and natural version of what it shows: the same subject and elements, in the same place, pose and size, fixed wherever they are malformed, distorted, garbled, smudged or damaged (for example hands and fingers, faces, eyes, teeth, lettering, warped objects, broken textures, seams and artifacts). It must blend seamlessly with the rest of the picture: the same style, light, colors, perspective, focus and texture, with no visible border. Do not add new objects, do not remove what the area shows and do not change its meaning. Everything outside the marked area stays exactly as it is.`;
@@ -285,7 +286,7 @@ const gpuUi = createGpu({ api, h, icon, toast, confirmAction, trackJob: job => {
   pickImages: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
   pickVideos: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false, kind: 'video' }),
   keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }), formatUsd,
-  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) { updateGpuFormatNote(); audioUi.changed(); } },
+  activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) { updateGpuFormatNote(); audioUi.changed(); model3dUi.changed(); } },
   // The account's LoRAs changed (Settings › GPU): the pickers of the composer and the edit panel follow.
   lorasChanged: () => { if (state.unlocked) renderLoraFields(); } });
 
@@ -327,6 +328,24 @@ const audioUi = createAudio({ api, h, icon, toast, confirmAction, newId, $, imag
   price: ({ model, quality, size, n }) => { const cost = estimate({ model, quality, size, previews: 0 }); return cost?.perImage ? t('About {cost} for {n}.', { cost: formatUsd(cost.perImage * n), n: plural(n, t('{n} picture'), t('{n} pictures')) }) : ''; },
   pickImages: (list, max, done, title) => openPicker({ textarea: '#prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
   uploadBlob: blob => uploadBlob(blob), maxBytes: () => state.maxVideoBytes });
+// 3D models (model3d.js): the window that makes one from a picture on the GPU, and the viewer (three.js and Spark).
+const model3dUi = createModel3d({ api, h, icon, toast, newId, imageUrl, dateTime, gpu: gpuUi, version: assetVersion, prefs: () => state.prefs, savePrefs,
+  trackJob: job => { trackJob(job); schedulePoll(1500); }, showSettings: pane => showSettings(pane), changed: () => scheduleRender(),
+  pickImages: (list, max, done, title) => openPicker({ textarea: '#prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
+  // A picture shown from the 3D viewer takes its place (and its address); pushed: whether Back closes it.
+  openImage: (id, pushed) => { const opened = openViewer(id, { history: 'replace' }); viewer.pushed = pushed; return opened; },
+  refresh: () => refreshAfterJobs(), coverChanged: id => coverChanged(id) });
+/** A 3D model, from wherever: the image viewer, if open, gives it its place and its address. */
+function openModel3d(id) {
+  const from = viewerDialog.open, pushed = from && viewer.pushed;
+  if (from) { viewer.closeReason = 'pop'; viewerDialog.close(); }
+  model3dUi.open(id, { history: from ? 'replace' : 'push', pushed });
+}
+/** A new cover (a 3D model's view): the tiles that show it load it again. */
+function coverChanged(id) {
+  thumbCache.delete(id);
+  for (const key of [id, `trash:${id}`]) { const tile = tileCache.get(key); if (tile?.thumb?.getAttribute('src')) tile.thumb.src = `${imageUrl(id, true)}&v=${Date.now()}`; }
+}
 /**
  * The size a new picture of a story is made at (Writer::sizeFor): the usual one for its aspect ratio, or 1.5 or 2 times
  * it as Ampliar computes them. Models with fixed sizes always make the usual one.
@@ -1515,6 +1534,7 @@ function reuseVideo(job) {
 function useJobPrompt(job) {
   closeViewer();
   if (job.kind === 'video') { reuseVideo(job); return; }
+  if (job.kind === '3d') { model3dUi.fromJob(job); return; }
   // A sound's lyrics or text go back into the Audio section's window, with its model and options.
   if (job.kind === 'audio') { if (state.section !== 'audio') setSection('audio'); const o = job.options || {};
     audioUi.openComposer(o.mode === 'music' ? { mode: 'music', engine: o.engine, song: o.song, seconds: o.seconds, quality: o.quality, language: o.language }
@@ -1608,9 +1628,9 @@ function dayText(key, created) {
  * 4 imported, 8 video frame, 16 in a stack, 32 hidden. Versions: how many items its pile (versions or stack) has.
  */
 function rowItem([id, created, width, height, flags, versions, duration]) {
-  const video = !!(flags & 2);
-  const item = { id, created, width, height, favorite: !!(flags & 1), kind: video ? 'video' : 'image', versions, duration, stacked: !!(flags & 16), hidden: !!(flags & 32),
-    origin: video ? 'video' : flags & 4 ? 'imported' : 'generated', operation: flags & 8 ? 'frame' : video ? 'video' : flags & 4 ? 'import' : null,
+  const video = !!(flags & 2), model = !!(flags & 64);
+  const item = { id, created, width, height, favorite: !!(flags & 1), kind: video ? 'video' : model ? '3d' : 'image', versions, duration, stacked: !!(flags & 16), hidden: !!(flags & 32),
+    origin: video ? 'video' : model ? '3d' : flags & 4 ? 'imported' : 'generated', operation: flags & 8 ? 'frame' : video ? 'video' : model ? '3d' : flags & 4 ? 'import' : null,
     day: dayKey(new Date(created * 1000)), prompt: '', label: null };
   const caption = captions.get(id);
   return caption ? Object.assign(item, caption) : item;
@@ -1730,10 +1750,11 @@ function renderFeed() {
           : g.origin === 'hidden' ? [t('Nothing hidden'), t('Use “Hide” on an image, or on a selection of several items, to take it out of the library without deleting it. It stays only here, and the reference picker still shows it.')]
           : g.favorites ? [t('No favorites'), t('Use an image\'s star to keep it here.')]
             : g.origin === 'video' ? [t('No videos yet'), t('Import or drag in a video (MP4, MOV or WebM) to view it frame by frame and save frames as images.')]
+            : g.origin === '3d' ? [t('No 3D models yet'), t('Open a picture of one whole object or character and use “Make 3D”: your GPU on Colab turns it into a model to turn around, download or save views of.')]
               : g.origin === 'imported' ? [t('Nothing imported yet'), t('Import, drag in or paste (Ctrl+V) images from the computer.')]
                 : g.origin === 'generated' ? [t('No images generated yet'), t('Write a prompt on the side to generate.')]
                   : [t('No images yet'), t('Write a prompt on the side, or import, drag in or paste (Ctrl+V) an image to edit. Videos can be imported too.')];
-    $('#feed-empty').replaceChildren(icon(g.trash ? 'trash' : g.origin === 'hidden' ? 'eyeOff' : g.album ? 'album' : g.origin === 'video' ? 'video' : 'image'), h('strong', {}, content[0]), content[1] ? h('span', {}, content[1]) : '');
+    $('#feed-empty').replaceChildren(icon(g.trash ? 'trash' : g.origin === 'hidden' ? 'eyeOff' : g.album ? 'album' : g.origin === 'video' ? 'video' : g.origin === '3d' ? 'cube' : 'image'), h('strong', {}, content[0]), content[1] ? h('span', {}, content[1]) : '');
   }
   $('#gallery-count').textContent = !g.loaded ? '' : g.search ? plural(g.total, t('{n} result'), t('{n} results')) : g.trash ? (g.total ? t('{total} in the trash', { total: number(g.total) }) : '') : plural(g.total, t('{n} item'), t('{n} items'));
   renderTimeline();
@@ -1848,7 +1869,7 @@ function itemTile(item) {
 }
 function updateTile(tile) {
   const item = tile.item, text = displayText(item);
-  const name = snippet(text, 60) || (item.kind === 'video' ? t('video') : t('image'));
+  const name = snippet(text, 60) || (item.kind === 'video' ? t('video') : item.kind === '3d' ? t('3D model') : t('image'));
   $('.tile-open', tile).setAttribute('aria-label', t('Open {name}', { name }));
   $('.tile-check', tile).setAttribute('aria-label', t('Select {name}', { name }));
   const star = $('.tile-star', tile);
@@ -1856,18 +1877,20 @@ function updateTile(tile) {
   const badge = $('.tile-badge', tile);
   // Videos show their length; edited images, how many versions they have; a stack, how many items it holds.
   const stack = item.stacked && item.versions > 1;
-  const badgeKey = `${item.kind === 'video' ? `video:${item.duration}` : ''}:${item.versions}:${stack}`;
+  const badgeKey = `${item.kind === 'video' ? `video:${item.duration}` : item.kind}:${item.versions}:${stack}`;
   if (badge.dataset.versions !== badgeKey) {
     badge.dataset.versions = badgeKey;
     const part = (...children) => h('span', { class: 'badge-part' }, ...children);
     const parts = [], titles = [];
     if (stack) { parts.push(part(icon('stack'), String(item.versions))); titles.push(t('Stack of {versions} items', { versions: item.versions })); }
     if (item.kind === 'video') { parts.push(part(icon('play'), clock(item.duration))); titles.push(t('Video')); }
+    else if (item.kind === '3d') { parts.push(part(icon('cube'), '3D')); titles.push(t('3D model')); }
     else if (!stack && item.versions > 1) { parts.push(part(icon('branch'), String(item.versions))); titles.push(t('{versions} versions', { versions: item.versions })); }
     badge.replaceChildren(...parts);
     badge.title = titles.join(' · ');
   }
   tile.classList.toggle('video', item.kind === 'video');
+  tile.classList.toggle('model3d', item.kind === '3d');
 }
 function tileClick(tile, e) {
   if (drag.suppressClick) { drag.suppressClick = false; return; }
@@ -1927,6 +1950,7 @@ function parentAspect(job) {
 }
 /** The shape a request's tile takes: the image size it asks for, or a video's aspect (its first frame's when it has one). */
 function jobAspect(job) {
+  if (job.kind === '3d') return 1;
   if (job.kind === 'video') {
     // The shape of the video it comes from, else of its earliest pinned picture (as the worker takes it), else the one asked.
     const inputs = job.inputs || [], at = i => i.at === 'end' ? Infinity : Number(i.at || 0);
@@ -1988,6 +2012,7 @@ function renderJobTile(tile, job, index) {
       const status = h('div', { class: 'job-status' }, h('span', { class: 'spinner small' }), h('span', { class: 'phase' }),
         h('span', { class: 'job-time', 'data-elapsed': job.id }, clock(now() - job.created)), cancel);
       const kind = job.kind === 'video' ? h('span', { class: 'job-kind' }, job.parent_ids?.length ? thumbOf(job.parent_ids[0], 'parent') : icon('video'), t('Video'))
+        : job.kind === '3d' ? h('span', { class: 'job-kind' }, job.parent_ids?.length ? thumbOf(job.parent_ids[0], 'parent') : icon('cube'), t('3D model'))
         : job.parent_id ? h('span', { class: 'job-kind' }, thumbOf(job.parent_id, 'parent'), OPERATION[job.operation] || t('Edit')) : '';
       const footer = h('div', { class: 'job-footer' }, index === 0 ? h('p', { class: 'job-signal', 'data-signal': job.id, hidden: true }) : '', kind, h('p', { class: 'job-prompt', title: job.prompt }, snippet(job.label || job.prompt, 160)));
       body.append(status, footer);
@@ -2015,7 +2040,7 @@ function selectingIn(el) { const s = getSelection(); return !!s && !s.isCollapse
 // Request details: prompt, options and progress of a request, open while it runs (with or without previews)
 // ---------------------------------------------------------------------------
 const jobDialog = $('#job-dialog');
-const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video'), audio: t('Sound') };
+const JOB_TITLE = { generate: t('New image'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), video: t('Video'), audio: t('Sound'), '3d': t('3D model') };
 const JOB_ENDED = { completed: t('Ready', { ctx: 'image' }), failed: t('Failed'), uncertain: t('Interrupted'), cancelled: t('Cancelled') };
 /** `copy` opens the details of a request that may have left the screen already. */
 function openJobDetails(id, copy = null) {
@@ -2051,7 +2076,7 @@ function renderJobDetails() {
   if (!jobView.job) return;
   const job = state.jobs.get(jobView.job.id) || jobView.job; jobView.job = job;
   const latest = () => state.jobs.get(job.id) || jobView.job;
-  const op = job.kind === 'video' || job.kind === 'audio' ? job.kind : JOB_TITLE[job.operation] ? job.operation : 'generate';
+  const op = job.kind === 'video' || job.kind === 'audio' || job.kind === '3d' ? job.kind : JOB_TITLE[job.operation] ? job.operation : 'generate';
   const o = job.options || {};
   const active = ACTIVE.has(job.status) && !job.launchError;
   const problem = !!job.launchError || ['failed', 'uncertain'].includes(job.status);
@@ -2074,8 +2099,8 @@ function renderJobDetails() {
   $('#job-error').hidden = !error; setText($('#job-error'), error);
 
   const typed = typedText(job);
-  setText($('#job-prompt-heading'), op === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : fixed ? JOB_TITLE[op] : 'Prompt');
-  setText($('#job-prompt'), fixed ? job.label || JOB_TITLE[op] : job.prompt);
+  setText($('#job-prompt-heading'), op === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : fixed ? JOB_TITLE[op] : op === '3d' ? t('Name') : 'Prompt');
+  setText($('#job-prompt'), fixed || op === '3d' ? job.label || JOB_TITLE[op] : job.prompt);
   $('#job-sent-wrap').hidden = !fixed; setText($('#job-sent'), fixed ? job.prompt : '');
   renderTyped('#job-typed-wrap', '#job-typed', typed);
   // A planned direction exists once the batch is planned; a fixed one is listed with the details instead.
@@ -2087,7 +2112,8 @@ function renderJobDetails() {
   visual.style.setProperty('--ar', Math.min(3, Math.max(1 / 3, jobAspect(job))).toFixed(4));
   // A video shows, until it is made, the picture it starts on or the video it comes from.
   const videoStart = op === 'video' ? (job.inputs || []).find(i => i.id && (i.role === 'source' || i.kind === 'image' && i.role === 'key' && i.at === 0)) : null;
-  const firstFrame = videoStart?.id || null;
+  // A 3D model shows the picture it is made from.
+  const firstFrame = videoStart?.id || (op === '3d' ? (job.inputs || []).find(i => i.role === 'front')?.id || job.parent_ids?.[0] : null) || null;
   const src = done ? imageUrl(job.image_ids[0], true) : job.previews ? previewUrl(job.id, job.previews) : job.parent_id ? imageUrl(job.parent_id, true) : firstFrame ? imageUrl(firstFrame, true) : null;
   if (src) setPreview(visual, src);
   else if (visual.dataset.preview) { delete visual.dataset.preview; $$('img.preview', visual).forEach(i => i.remove()); }
@@ -2096,7 +2122,7 @@ function renderJobDetails() {
   visual.classList.toggle('busy', active);
   $('.spinner', visual).hidden = !active || !!job.previews;
   const label = $('#job-visual-label');
-  label.hidden = !source; setText(label, op === 'edit' ? t('Edited image') : op === 'video' ? (videoStart?.role === 'source' ? t('Original video') : t('First frame')) : t('Source image'));
+  label.hidden = !source; setText(label, op === 'edit' ? t('Edited image') : op === 'video' ? (videoStart?.role === 'source' ? t('Original video') : t('First frame')) : op === '3d' ? t('The picture it is made from') : t('Source image'));
 
   // Gallery images used as references (the image being changed is the picture above).
   const refs = fixed ? [] : (job.parent_ids || []).filter(id => id !== job.parent_id && id !== firstFrame);
@@ -2109,6 +2135,8 @@ function renderJobDetails() {
     rebuild($('#job-details'), [o, job.made, job.created], () => videoRows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   } else if (op === 'audio') {
     rebuild($('#job-details'), [o, job.made, job.created], () => audioUi.rows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  } else if (op === '3d') {
+    rebuild($('#job-details'), [o, job.made, job.created, job.roles], () => model3dUi.rows(job).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   } else {
   const rows = [[t('Model'), model?.label || o.model || ''], [t('Quality'), [...QUALITY, ...QUALITY_EXTENDED].find(([v]) => v === o.quality)?.[1] || o.quality || '']];
   if (model?.complexity && o.complexity) rows.push([t('Complexity'), COMPLEXITY.find(([v]) => v === o.complexity)?.[1] || o.complexity]);
@@ -2127,8 +2155,10 @@ function renderJobDetails() {
 
   const actions = [];
   if (done && op === 'audio') actions.push(['view', 'btn primary small', 'music', t('Open the sound'), () => { jobDialog.close(); if (state.section !== 'audio') setSection('audio'); audioUi.openTrack(job.image_ids[0]); }]);
+  else if (done && op === '3d') actions.push(['view', 'btn primary small', 'cube', t('Open the 3D model'), () => { jobDialog.close(); openModel3d(job.image_ids[0]); }]);
   else if (done) actions.push(['view', 'btn primary small', op === 'video' ? 'video' : 'image', op === 'video' ? t('View video') : t('View image'), () => { jobDialog.close(); openViewer(job.image_ids[0], { history: viewerDialog.open ? 'replace' : 'push' }); }]);
   if (!fixed && op === 'edit' && job.parent_id) actions.push(['edit', 'btn secondary small', 'pencil', t('Use in the edit'), () => useInEdit(latest())]);
+  else if (op === '3d') actions.push(['reuse', 'btn secondary small', 'cube', t('Make again'), () => { const current = latest(); jobDialog.close(); useJobPrompt(current); }]);
   else if (!fixed) actions.push(['reuse', 'btn secondary small', 'compose', t('Use prompt'), () => { const current = latest(); jobDialog.close(); useJobPrompt(current); }]);
   if (job.launchError) actions.push(['launch', 'btn secondary small', 'redo', t('Try to start'), () => launch(job.id)]);
   if (problem && !job.launchError) {
@@ -2841,6 +2871,9 @@ const viewerDialog = $('#viewer');
  */
 async function openViewer(id, { history: mode = 'push', at = null, immersive = false } = {}) {
   if (!state.unlocked) return;
+  // A 3D model has a viewer of its own.
+  if (itemById(id)?.kind === '3d') { if (viewerDialog.open || mode !== 'none') openModel3d(id); else model3dUi.open(id, { history: 'none' }); return; }
+  if (model3dUi.isOpen()) model3dUi.close('handoff');
   const opening = !viewerDialog.open;
   if (opening) { stopAllHoverVideos(); viewerDialog.showModal(); viewer.pushed = false; viewer.onlyImmersive = false; }
   // Asked for in the same tap that opened it: the browser gives the whole screen only then.
@@ -2858,6 +2891,8 @@ async function openViewer(id, { history: mode = 'push', at = null, immersive = f
     const needLineage = !viewer.lineage || !viewer.lineage.nodes.some(n => n.id === id);
     const [detail, lineage] = await Promise.all([api('detail', undefined, { id }), needLineage ? api('lineage', undefined, { id }) : null]);
     if (token !== viewer.token) return;
+    // A 3D model the gallery has not listed (an address, a request): its own viewer takes this one's place.
+    if (detail.image?.kind === '3d') { loaded(); openModel3d(id); return; }
     viewer.item = detail.image; loaded();
     if (lineage) viewer.lineage = lineage;
     if (changed) { viewer.compare = false; clearMask(); resetZoom(); }
@@ -2907,6 +2942,7 @@ window.addEventListener('popstate', () => {
   const match = location.hash.match(/^#v\/([a-f0-9]{32})$/);
   if (match && state.unlocked) openViewer(match[1], { history: 'none' });
   else if (viewerDialog.open) { viewer.closeReason = 'pop'; viewerDialog.close(); }
+  else if (model3dUi.isOpen()) model3dUi.close('pop');
   if (match || !state.unlocked) return;
   // Back and forward through the stories: a story, the list, or out to the images.
   const vnPlace = location.hash.match(VN_HASH), place = vnPlace || location.hash.match(STORIES_HASH);
@@ -3506,19 +3542,22 @@ function renderInfo() {
   const item = viewer.item; if (!item) return;
   // Frames saved from a video are imports too: no prompt, and a way back to the video.
   const frame = item.operation === 'frame' ? item.source || {} : null;
-  const imported = item.operation === 'import' || !!frame;
+  // So are views saved from a 3D model, with a way back to the model.
+  const view = item.operation === 'view' ? item.source || {} : null;
+  const imported = item.operation === 'import' || !!frame || !!view;
   // A version made on the device (Limpar, or a crop) has no prompt either: it says what was done.
   const cleaned = item.operation === 'clean', cropped = item.operation === 'crop';
   // Fotorrealista and Melhorar show their whole prompt here; what the person wrote shows above it, to copy on its own.
   const typed = typedText(item);
-  $('#prompt-heading').textContent = item.operation === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : item.operation === 'expand' ? t('Expansion') : item.operation === 'upscale' ? t('Upscale') : cleaned ? t('Cleanup') : cropped ? t('Crop') : frame ? t('Source') : 'Prompt';
+  $('#prompt-heading').textContent = item.operation === 'edit' ? (typed === null ? t('Requested change') : t('Full prompt')) : item.operation === 'expand' ? t('Expansion') : item.operation === 'upscale' ? t('Upscale') : cleaned ? t('Cleanup') : cropped ? t('Crop') : frame || view ? t('Source') : 'Prompt';
   const text = item.operation === 'expand' ? (item.label || t('Automatic expansion')) : item.operation === 'upscale' ? (item.label || t('Upscale'))
     : cleaned ? (item.made_on === 'server' ? t('{label}: specks and fine lines removed on the server, without using the API.', { label: item.label || t('Cleanup') })
       : t('{label}: specks and fine lines removed on this device, without using the API.', { label: item.label || t('Cleanup') }))
     : cropped ? (item.made_on === 'server' ? t('{label}: made on the server, without using the API. The version it came from is still saved.', { label: item.label || t('Crop') })
       : t('{label}: made on this device, without using the API. The version it came from is still saved.', { label: item.label || t('Crop') })) : item.prompt;
-  $('#info-prompt').textContent = text || (frame ? (frame.video_id ? t('Frame {n} ({time}) saved from a video.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) }) : t('Frame {n} ({time}) saved from a video that is not in the gallery.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) })) : imported ? t('Image imported from the computer.') : '');
+  $('#info-prompt').textContent = text || (frame ? (frame.video_id ? t('Frame {n} ({time}) saved from a video.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) }) : t('Frame {n} ({time}) saved from a video that is not in the gallery.', { n: number((frame.frame ?? 0) + 1), time: timecode(frame.time) })) : view ? (view.model_id ? t('A view saved from a 3D model.') : t('A view saved from a 3D model that is no longer in the gallery.')) : imported ? t('Image imported from the computer.') : '');
   $('#open-video').hidden = !frame?.video_id;
+  $('#open-model').hidden = !view?.model_id;
   $('#convert-jpeg').hidden = !canConvert(item);
   $('#info-prompt').classList.toggle('empty', !text);
   $('#prompt-editor').hidden = true; $('#info-prompt').hidden = false;
@@ -3614,6 +3653,8 @@ function addReference(item) {
   toast(existing < 0 ? t('Added to the references as @{n}.', { n: state.refs.length }) : t('Already in the references as @{n}.', { n: existing + 1 }));
 }
 $('#as-reference').onclick = () => { if (viewer.item) addReference(viewer.item); };
+$('#model3d-open').onclick = () => { const item = viewer.item; if (item) model3dUi.compose({ image: { id: item.id, width: item.width, height: item.height, title: item.title || snippet(displayText(item), 60) }, album: state.gallery.album?.id || null }); };
+$('#open-model').onclick = () => { const source = viewer.item?.source; if (source?.model_id) openModel3d(source.model_id); };
 $('#animate-open').onclick = () => { const item = viewer.item; if (item) gpuUi.open({ prompt: $('#edit-prompt').value, keys: [{ at: 0, id: item.id, width: item.width, height: item.height }] }); };
 $('#open-video').onclick = () => { const source = viewer.item?.source; if (source?.video_id) openViewer(source.video_id, { history: 'replace', at: source.time }); };
 

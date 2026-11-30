@@ -15,7 +15,7 @@ try {
     if ($secure) header('Strict-Transport-Security: max-age=31536000');
     $vault=new Vault(Studio\privateDirectory($config)); $users=new Users($vault); $auth=new Auth($vault,$users,$config,$secure); $jobs=new Jobs($vault,$config); $stories=new Stories($vault); $writer=new Writer($vault,$stories,$jobs,$config);
     $method=$_SERVER['REQUEST_METHOD'];
-    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras','audio-list','audio-detail','audio'];
+    $reads=['state','gallery','library','captions','albums','image','detail','jobs','history','lineage','preview','users','video','frames','balance','stories','story','story-poll','story-usage','story-review-estimate','reader-about','story-export','story-export-messages','host-test-status','comic-sketch','vn','vn-export','gpu','gpu-loras','audio-list','audio-detail','audio','model3d','model3d-detail','model3d-models'];
     if ($method!== (in_array($action,$reads,true)?'GET':'POST')) throw new HttpError(405,t('Method not allowed.'));
     // A piece of a video upload is raw bytes, not JSON.
     if ($method==='POST') { $auth->checkCsrf(); $input=$action==='video-chunk' ? [] : Studio\input(); }
@@ -453,7 +453,7 @@ try {
         $id=(string)($_GET['id']??''); $variant=($_GET['variant']??'')==='thumb'?'thumb':'full';
         $item=$vault->image($id,$key,true); $bytes=$vault->bytes($id,$variant,$key,true);
         // A video's still is its poster, a frame picked when it was uploaded; a track's, its cover.
-        if (in_array($item['kind']??'',['video','audio'],true)) { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
+        if (in_array($item['kind']??'',['video','audio','3d'],true)) { $item['mime']=$item['poster_mime']; unset($_GET['download']); }
         header('Content-Type: '.($variant==='thumb'?'image/webp':$item['mime']));
         if (isset($_GET['download'])) header('Content-Disposition: attachment; filename="atelier-'.$id.'.'.(['image/png'=>'png','image/jpeg'=>'jpg','image/webp'=>'webp'][$item['mime']]).'"');
         header('Content-Length: '.strlen($bytes)); echo $bytes; exit;
@@ -482,6 +482,8 @@ try {
         if (isset($input['parent_id'])) Studio\json(['image'=>!empty($input['crop'])
             ? $vault->croppedImage((string)$bytes,(string)$input['parent_id'],$key)
             : $vault->cleanedImage((string)$bytes,(string)$input['parent_id'],(string)($input['clean']??''),$key)],201);
+        // A view of a 3D model drawn by the page's viewer links back to the model.
+        if (is_string($input['model']??null)) Studio\json(['image'=>$vault->viewImage((string)$bytes,$input['model'],$key)],201);
         // A frame saved from a video says which video and where in it.
         $source=is_array($input['source']??null) ? $input['source'] : null;
         Studio\json(['image'=>$vault->importImage((string)$bytes,(string)($input['name']??''),$key,$source)],201);
@@ -577,6 +579,35 @@ try {
         header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
         if ($partial) header("Content-Range: bytes $first-$last/$size");
         if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.Studio\Audio::extension((string)$item['mime']).'"');
+        try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
+        catch (Throwable $e) { Studio\logFailure($e); }
+        exit;
+    }
+    // 3D models (Model3d): the models of the GPU, a model made from a picture, the file for the page's viewer (or a
+    // download), the cover and the rotation the viewer chose, and the views saved from it (import with model).
+    if ($action==='model3d-models') Studio\json(Studio\Model3d::shown());
+    if ($action==='model3d-create') { $created=$jobs->create3d($input,$key); Studio\json(['job'=>$created[0],'jobs'=>$created],201); }
+    if ($action==='model3d-detail') {
+        $item=$vault->model3d((string)($_GET['id']??''),$key);
+        Studio\json(['model'=>$item,'views'=>$item['deleted']===null?$vault->modelViews($item['id'],$key):[]]);
+    }
+    if ($action==='model3d-cover') {
+        $image=OpenAI::imageInput((string)($input['data']??''));
+        Studio\json(['model'=>$vault->setModelCover((string)($input['id']??''),(string)base64_decode(substr($image['url'],strpos($image['url'],',')+1),true),$key)]);
+    }
+    if ($action==='model3d-tilt') Studio\json(['model'=>$vault->setModelTilt((string)($input['id']??''),is_int($input['tilt']??null)?$input['tilt']:-1,$key)]);
+    if ($action==='model3d') {
+        // The viewer reads the whole file; a download (?download=1) gets it as an attachment named for its format.
+        $item=$vault->model3d((string)($_GET['id']??''),$key); $size=(int)$item['size']; $download=isset($_GET['download']);
+        try { [$first,$last,$partial]=Studio\byteRange($_SERVER['HTTP_RANGE']??null,$size,$size); }
+        catch (HttpError) { http_response_code(416); header('Content-Range: bytes */'.$size); exit; }
+        @ini_set('zlib.output_compression','0');
+        while (ob_get_level()>0 && @ob_end_clean());
+        if (function_exists('set_time_limit')) @set_time_limit(0);
+        http_response_code($partial?206:200);
+        header('Content-Type: '.$item['mime']); header('Accept-Ranges: bytes'); header('Content-Length: '.($last-$first+1));
+        if ($partial) header("Content-Range: bytes $first-$last/$size");
+        if ($download) header('Content-Disposition: attachment; filename="atelier-'.$item['id'].'.'.$item['format'].'"');
         try { $vault->streamVideo($item,$first,$last,$key,static function(string $bytes): bool { echo $bytes; @flush(); return !connection_aborted(); }); }
         catch (Throwable $e) { Studio\logFailure($e); }
         exit;
