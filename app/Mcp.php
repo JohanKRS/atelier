@@ -14,6 +14,7 @@ namespace Studio;
 final class Mcp
 {
     use McpStudio;
+    use McpAudio;
 
     public const PROTOCOLS = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
     private const LONG_TOOLS = ['generate_image','edit_image','upscale_image'];
@@ -47,7 +48,7 @@ TEXT;
         $name = $message['params']['name'] ?? '';
         // check_requests waits only when asked to.
         if ($name === 'check_requests') return (int)($message['params']['arguments']['wait_seconds'] ?? 0) > 0;
-        return in_array($name, [...self::LONG_TOOLS, ...self::STORY_WAITS, ...self::STUDIO_LONG], true);
+        return in_array($name, [...self::LONG_TOOLS, ...self::STORY_WAITS, ...self::STUDIO_LONG, ...self::AUDIO_LONG], true);
     }
 
     /** @return ?array the JSON-RPC answer, or null for notifications and client responses */
@@ -94,7 +95,9 @@ TEXT;
                 .'it gives the writer\'s instructions, the story as it is now and an opened value, and every story tool takes the story_id and that opened value (they refuse without it). '
                 .'The rest of the app is here too: Limpar (clean_image, or clean_first on an edit), crop, expand, a painted area and Cobrir (edit_image with areas or mask), Fotorrealista, Melhorar, '
                 .'the library (albums, stacks, hidden items, the trash), and the account\'s GPU on Colab, which makes minimax-h3-image pictures (with LoRAs) and videos with sound at no cost per picture, '
-                .'but only while the person has its notebook on: this server can\'t turn it on, so those requests wait in line until then (gpu_status, check_requests).',
+                .'but only while the person has its notebook on: this server can\'t turn it on, so those requests wait in line until then (gpu_status, check_requests). '
+                .'The same GPU makes voices and songs with open models (the Audio section): list_audio_models, then make_music (a song written once; the server puts its lyrics and description in the form of the chosen model) or make_voice; '
+                .'improve_audio_prompt writes lyrics and style, and list_audio, get_audio, import_audio, edit_audio and make_audio_cover work on the tracks, their versions and music albums.',
         ];
     }
 
@@ -198,6 +201,7 @@ TEXT;
                     'wait_seconds'=>['type'=>'integer','minimum'=>0,'maximum'=>600,'description'=>'With request_ids: wait up to this long (and at most what this server lets one call last) for them to end. Default 0.'],
                 ]]],
             ...self::studioTools(),
+            ...self::audioTools(),
             ...self::storyTools(),
         ];
     }
@@ -256,7 +260,7 @@ TEXT;
                 'list_stories' => $this->listStories(),
                 'create_story' => $this->createStory($args),
                 'open_story' => $this->openStory($args),
-                default => $this->studioCall($name, $args, $keepalive) ?? $this->storyTool($name, $args, $keepalive),
+                default => $this->studioCall($name, $args, $keepalive) ?? $this->audioCall($name, $args, $keepalive) ?? $this->storyTool($name, $args, $keepalive),
             };
         } catch (HttpError $e) {
             return self::failed($e->getMessage());
@@ -472,10 +476,12 @@ TEXT;
     /** Metadata for the client, with a download link of its own. */
     private function describe(array $item, bool $full = false): array
     {
-        $video = ($item['kind'] ?? 'image') === 'video';
+        $video = ($item['kind'] ?? 'image') === 'video'; $audio = ($item['kind'] ?? 'image') === 'audio';
+        // A track's width and height are its cover's.
         $out = ['id'=>$item['id'],'title'=>(string)($item['title'] ?? ''),'width'=>(int)$item['width'],'height'=>(int)$item['height'],'mime'=>$item['mime'],
             'created'=>gmdate('c', (int)$item['created']),'operation'=>Vault::operation($item),'parent_id'=>Vault::lineageParent($item)]
             + ($video ? ['kind'=>'video','duration'=>round((float)($item['duration'] ?? 0), 3)] : [])
+            + ($audio ? ['kind'=>'audio','duration'=>round((float)($item['duration'] ?? 0), 3)] : [])
             + ['download_url'=>$this->baseUrl.'mcp.php?file='.$this->vault->createLink($item['id'], $this->key, self::LINK_SECONDS),
             'download_expires'=>gmdate('c', time() + self::LINK_SECONDS)];
         if ($full) {

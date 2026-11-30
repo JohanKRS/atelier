@@ -385,6 +385,20 @@ final class Vault
         return $id;
     }
 
+    /**
+     * A whole file already in hand (a sound sent over MCP) stored as an upload is: in sealed chunks, ready for
+     * finishAudio. Returns the upload's id, which is also the new item's.
+     */
+    public function uploadBytes(string $bytes, string $key, int $maxBytes): string
+    {
+        $id = $this->startUpload(strlen($bytes), $maxBytes);
+        try {
+            for ($offset = 0, $size = strlen($bytes); $offset < $size; $offset += 8 * self::VIDEO_CHUNK)
+                $this->appendUpload($id, $offset, substr($bytes, $offset, 8 * self::VIDEO_CHUNK), $key);
+        } catch (\Throwable $e) { $this->abortUpload($id); throw $e; }
+        return $id;
+    }
+
     private function upload(string $id): array
     {
         self::validId($id);
@@ -403,7 +417,9 @@ final class Vault
         $size = (int)$this->upload($id)['size']; $count = self::chunkCount($size); $length = strlen($data);
         if ($offset < 0 || $offset % self::VIDEO_CHUNK || $length < 1 || $offset + $length > $size || ($offset + $length < $size && $length % self::VIDEO_CHUNK)) throw new HttpError(422, t('Invalid video piece.'));
         // A video, or a picture made on the GPU (takeUpload): a picture never becomes a video (finishUpload checks).
-        if ($offset === 0 && self::videoType(substr($data, 0, 16)) === null && self::pictureType(substr($data, 0, 16)) === null) throw new HttpError(415, t('Video format not supported. Use MP4, MOV or WebM.'));
+        // A sound (an audio track: finishAudio) is kept the same way.
+        if ($offset === 0 && self::videoType(substr($data, 0, 16)) === null && self::pictureType(substr($data, 0, 16)) === null && Audio::type(substr($data, 0, 16)) === null)
+            throw new HttpError(415, t('Format not supported. Use MP4, MOV or WebM for videos, and MP3, WAV, FLAC, OGG or M4A for sounds.'));
         $handle = @fopen($this->partPath($id), 'c+b');
         if (!$handle) throw new HttpError(404, t('Upload not found.'));
         try {
@@ -544,7 +560,241 @@ final class Vault
     {
         $item = $this->image($id, $key);
         if (($item['kind'] ?? 'image') === 'video') throw new HttpError(422, t('This item is a video. Save one of its frames as an image to edit it, upscale it or use it as a reference.'));
+        if (($item['kind'] ?? 'image') === 'audio') throw new HttpError(422, t('This item is a sound. Use its cover from the gallery instead.'));
         return $item;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // Audio tracks (the Audio section): voices and songs made on the GPU, and sounds brought from the device. They are
+    // kept as videos are, in encrypted 1 MiB chunks (startUpload, appendUpload), so a long song plays and seeks without
+    // being read whole. Their "full" image is the cover (a picture made for it, chosen from the gallery, the waveform the
+    // worker drew, or a plain one made here) and its thumbnail the tile. Versions of a track link to it (parent_id) as
+    // the versions of an image do, and the library of images never lists them (view()).
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /** What a track made on the GPU or brought from the device keeps besides the sound, as finishAudio() takes it. */
+    private const AUDIO_EXTRA = ['title','prompt','original_prompt','options','parent_ids','parent_id','operation','label','job_id','generated','seed','engine','mode',
+        'transcript','made','sent','typed','voice_of','cover_image'];
+
+    /**
+     * Turns a complete upload of a sound into a track. $info: name, duration (seconds), and when known sample_rate and
+     * channels; $poster: a picture as a data URL (the worker's waveform), or null for a plain cover made here. $extra: what
+     * a track made on the GPU keeps (AUDIO_EXTRA). Repeating the call after a lost answer returns the track.
+     */
+    public function finishAudio(string $id, array $info, ?string $poster, string $key, array $extra = [], ?string $album = null, ?string $coverBytes = null): array
+    {
+        self::validId($id);
+        $q = $this->db->prepare('SELECT 1 FROM images WHERE id=? AND user_id=?'); $q->execute([$id, $this->owner()]);
+        if ($q->fetchColumn()) return $this->audio($id, $key);
+        $size = (int)$this->upload($id)['size']; $part = $this->partPath($id);
+        clearstatcache(true, $part);
+        if (self::receivedBytes((int)@filesize($part), $size) !== $size) throw new HttpError(409, t('The sound has not fully reached the server yet.'));
+        $handle = @fopen($part, 'rb');
+        if (!$handle) throw new HttpError(404, t('Upload not found.'));
+        try { $type = Audio::type(substr($this->readChunk($handle, $id, 0, $size, $key), 0, 16)); } finally { fclose($handle); }
+        if ($type === null) throw new HttpError(415, t('Sound format not supported. Use MP3, WAV, FLAC, OGG or M4A.'));
+        $number = static fn(string $name, float $max) => is_numeric($info[$name] ?? null) && (float)$info[$name] > 0 && (float)$info[$name] <= $max ? (float)$info[$name] : null;
+        $duration = $number('duration', 86400);
+        if ($duration === null) throw new HttpError(422, t('The duration of the sound was not reported.'));
+        $rate = $number('sample_rate', 768000); $channels = $number('channels', 16);
+        $title = self::cleanTitle((string)($info['name'] ?? ''), t('Sound'));
+        // The cover: one kept from the track it is a version of, the picture sent (the worker's waveform), or a plain one.
+        if ($coverBytes !== null) $posterBytes = $coverBytes;
+        elseif ($poster !== null && $poster !== '') {
+            $image = OpenAI::imageInput($poster);
+            $posterBytes = (string)base64_decode(substr($image['url'], strpos($image['url'], ',') + 1), true);
+        } else $posterBytes = self::plainCover($id, (string)($extra['title'] ?? $title));
+        $dims = getimagesizefromstring($posterBytes);
+        $meta = ['title'=>$title,'prompt'=>'','original_prompt'=>'','options'=>null,'parent_ids'=>[],'parent_id'=>null,'operation'=>'import','label'=>null,
+            'kind'=>'audio','mime'=>$type,'size'=>$size,'duration'=>round($duration, 3),'sample_rate'=>$rate === null ? null : (int)$rate,'channels'=>$channels === null ? null : (int)$channels,
+            'poster_mime'=>(string)$dims['mime'],'width'=>(int)$dims[0],'height'=>(int)$dims[1],'cover_image'=>null,'mode'=>null];
+        $meta = array_merge($meta, array_intersect_key($extra, array_flip(self::AUDIO_EXTRA)));
+        if ($coverBytes === null) $meta['cover_image'] = null;
+        if (is_string($meta['parent_id'] ?? null)) $meta['parent_ids'] = array_values(array_unique([$meta['parent_id'], ...($meta['parent_ids'] ?? [])]));
+        if (!@rename($part, $this->videoPath($id))) throw new HttpError(503, t('[DATA-WRITE] Could not finish the sound in the private folder.'));
+        try { $this->store($id, ['full'=>$posterBytes, 'thumb'=>$this->thumbnail($posterBytes)], $meta, $key, $album); }
+        catch (\Throwable $e) { @rename($this->videoPath($id), $part); throw $e; }
+        $this->db->prepare('DELETE FROM uploads WHERE id=?')->execute([$id]);
+        return $this->audio($id, $key);
+    }
+
+    /**
+     * A plain square cover for a track that has none yet: a dark gradient in a colour of its own and bars like a
+     * waveform, both drawn from its id, so tracks look apart before they get a cover. A JPEG.
+     */
+    public static function plainCover(string $id, string $title = ''): string
+    {
+        $size = 768; $hash = hash('sha256', $id.$title, true);
+        $hue = ord($hash[0]) / 255 * 360;
+        $rgb = static function (float $h, float $s, float $l): array {
+            $c = (1 - abs(2 * $l - 1)) * $s; $x = $c * (1 - abs(fmod($h / 60, 2) - 1)); $m = $l - $c / 2;
+            [$r, $g, $b] = match (true) { $h < 60 => [$c, $x, 0], $h < 120 => [$x, $c, 0], $h < 180 => [0, $c, $x], $h < 240 => [0, $x, $c], $h < 300 => [$x, 0, $c], default => [$c, 0, $x] };
+            return [(int)round(($r + $m) * 255), (int)round(($g + $m) * 255), (int)round(($b + $m) * 255)];
+        };
+        $im = imagecreatetruecolor($size, $size);
+        for ($y = 0; $y < $size; $y++) {
+            [$r, $g, $b] = $rgb(fmod($hue + $y / $size * 40, 360), .45, .12 + .16 * (1 - $y / $size));
+            imageline($im, 0, $y, $size, $y, imagecolorallocate($im, $r, $g, $b));
+        }
+        [$r, $g, $b] = $rgb(fmod($hue + 20, 360), .7, .72);
+        $bar = imagecolorallocatealpha($im, $r, $g, $b, 30);
+        $bars = 48; $gap = 4; $width = (int)floor(($size - 96 - ($bars - 1) * $gap) / $bars);
+        for ($i = 0; $i < $bars; $i++) {
+            $v = ord($hash[$i % 32]) / 255; $shape = sin($i / ($bars - 1) * M_PI);
+            $h = (int)round(24 + ($size * .42) * (.25 + .75 * $v) * (.35 + .65 * $shape));
+            $x = 48 + $i * ($width + $gap);
+            imagefilledrectangle($im, $x, (int)($size / 2 - $h / 2), $x + $width - 1, (int)($size / 2 + $h / 2), $bar);
+        }
+        ob_start(); imagejpeg($im, null, 88); $data = (string)ob_get_clean(); imagedestroy($im);
+        return $data;
+    }
+
+    /** A track of the account, trashed ones included (the trash can still play them). */
+    public function audio(string $id, string $key): array
+    {
+        $item = $this->image($id, $key, true);
+        if (($item['kind'] ?? 'image') !== 'audio' || !is_file($this->videoPath($id))) throw new HttpError(404, t('Sound not found.'));
+        return $item;
+    }
+
+    /** The whole of a track (a voice to clone, a song to remix), for the GPU worker or the server. */
+    public function audioBytes(array $item, string $key): string
+    {
+        $bytes = '';
+        $this->streamVideo($item, 0, (int)$item['size'] - 1, $key, function (string $piece) use (&$bytes): bool { $bytes .= $piece; return true; });
+        return $bytes;
+    }
+
+    /**
+     * A sound brought from the device, or a version of a track the page's editor made (cut, fades, volume): $input names
+     * the upload (id) and gives what the browser read of it (name, duration, sample_rate, channels), whether it is a
+     * voice or music (mode), the words a voice says (transcript), a music album to go into and, for a version, the track
+     * it comes from (parent_id) and what was done (label). A version keeps the cover, the song and the model of its
+     * track, so its lyrics can still be reused; a voice keeps its words only when told them again, since a cut changes them.
+     */
+    public function importAudio(array $input, string $key): array
+    {
+        $id = (string)($input['id'] ?? '');
+        $extra = ['operation'=>'import']; $cover = null;
+        $mode = in_array($input['mode'] ?? null, Audio::MODES, true) ? $input['mode'] : null;
+        if (is_string($input['parent_id'] ?? null) && $input['parent_id'] !== '') {
+            $parent = $this->audio($input['parent_id'], $key);
+            if ($parent['deleted'] !== null) throw new HttpError(404, t('Sound not found.'));
+            $extra = ['parent_id'=>$parent['id'], 'operation'=>'edit', 'title'=>(string)($parent['title'] ?? ''), 'prompt'=>(string)($parent['prompt'] ?? ''),
+                'options'=>$parent['options'] ?? null, 'engine'=>$parent['engine'] ?? null, 'sent'=>$parent['sent'] ?? null, 'voice_of'=>$parent['voice_of'] ?? null];
+            $mode ??= $parent['mode'] ?? null;
+            // An edit is the same song: it keeps its track's cover, chosen or drawn.
+            [$cover, $extra['cover_image']] = $this->coverOf($parent, $key);
+            if ($cover === null) { try { $cover = $this->bytes($parent['id'], 'full', $key, true); } catch (HttpError) {} }
+        }
+        $label = trim(preg_replace('/\s+/u', ' ', is_string($input['label'] ?? null) ? $input['label'] : '') ?? '');
+        if ($label !== '') $extra['label'] = mb_substr($label, 0, 200);
+        if ($mode !== null) $extra['mode'] = $mode;
+        $transcript = Audio::text($input['transcript'] ?? '', Audio::MAX_TEXT);
+        if ($transcript !== '') $extra['transcript'] = $transcript;
+        $album = null;
+        if (is_string($input['album'] ?? null) && $input['album'] !== '') {
+            if (($this->albumOrigin($input['album'], $key)['kind'] ?? null) !== 'music') throw new HttpError(422, t('Choose a music album.'));
+            $album = $input['album'];
+        }
+        $info = array_intersect_key($input, array_flip(['name', 'duration', 'sample_rate', 'channels']));
+        if (!isset($extra['title']) || $extra['title'] === '') unset($extra['title']);
+        return $this->finishAudio($id, $info, is_string($input['poster'] ?? null) ? $input['poster'] : null, $key, $extra, $album, $cover);
+    }
+
+    /**
+     * The cover a version of a track keeps: the picture chosen for the track (its bytes and the image's id), or nothing
+     * when the track has only the waveform or a plain cover, which a version draws again. @return array{0:?string,1:?string}
+     */
+    public function coverOf(array $track, string $key): array
+    {
+        if (!is_string($track['cover_image'] ?? null)) return [null, null];
+        try { return [$this->bytes((string)$track['id'], 'full', $key, true), $track['cover_image']]; }
+        catch (HttpError) { return [null, null]; }
+    }
+
+    /** Rewrites the metadata of an item with $change (it gets the metadata and returns it changed). */
+    private function changeMeta(string $id, \Closure $change, string $key): array
+    {
+        $m = $this->image($id, $key, true);
+        unset($m['id'], $m['created'], $m['favorite'], $m['deleted'], $m['position'], $m['cover'], $m['hidden'], $m['stack']);
+        $m = $change($m);
+        $q = $this->db->prepare('UPDATE images SET meta=CAST(? AS BLOB) WHERE id=? AND user_id=?');
+        $q->execute([Crypto::seal(json_encode($m, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), $key, "$id:meta"), $id, $this->owner()]);
+        return $this->image($id, $key, true);
+    }
+
+    /**
+     * Changes what a track says of itself: its title, the words it says (transcript: what a cloned voice needs), and the
+     * lyrics or text kept with it. Null leaves a field as it is.
+     */
+    public function updateAudio(string $id, ?string $title, ?string $transcript, string $key): array
+    {
+        $this->audio($id, $key);
+        return $this->changeMeta($id, function (array $m) use ($title, $transcript): array {
+            if ($title !== null) $m['title'] = mb_substr(trim(preg_replace('/\s+/u', ' ', $title) ?? ''), 0, 160);
+            if ($transcript !== null) $m['transcript'] = Audio::text($transcript, Audio::MAX_TEXT);
+            return $m;
+        }, $key);
+    }
+
+    /**
+     * The cover of a track: a picture of the library (its own file is copied, so the track keeps it even if the picture
+     * goes), or none (null: back to a plain cover).
+     */
+    public function setAudioCover(string $id, ?string $imageId, string $key): array
+    {
+        $track = $this->audio($id, $key);
+        if ($imageId !== null) {
+            $image = $this->still($imageId, $key);
+            $bytes = $this->bytes($image['id'], 'full', $key);
+        } else $bytes = self::plainCover($id, (string)($track['title'] ?? ''));
+        $info = getimagesizefromstring($bytes);
+        if (!$info) throw new HttpError(422, t('Invalid image.'));
+        $thumb = $this->thumbnail($bytes);
+        $temps = [];
+        try {
+            foreach (['full'=>$bytes, 'thumb'=>$thumb] as $variant => $content) {
+                $path = "$this->dir/blobs/$id-$variant.enc"; $temp = "$path.".bin2hex(random_bytes(6)).'.tmp';
+                if (file_put_contents($temp, Crypto::seal($content, $key, "$id:$variant"), LOCK_EX) === false) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
+                $temps[$path] = $temp;
+            }
+            foreach ($temps as $path => $temp) if (!@rename($temp, $path)) throw new HttpError(503, t('[DATA-WRITE] Could not save the cover in the private folder.'));
+        } finally { foreach ($temps as $temp) @unlink($temp); }
+        return $this->changeMeta($id, function (array $m) use ($info, $imageId): array {
+            $m['poster_mime'] = (string)$info['mime']; $m['width'] = (int)$info[0]; $m['height'] = (int)$info[1]; $m['cover_image'] = $imageId;
+            return $m;
+        }, $key);
+    }
+
+    /**
+     * Every track of the account (or of the trash), newest first, with what the Audio section lists: its title, kind
+     * (voice, music, imported), model, length, versions (its lineage), whether it has a cover of its own, its albums and
+     * whether its lyrics or text can be reused. Tracks are few compared with images, so they come all at once.
+     */
+    public function tracks(string $key, bool $trash = false): array
+    {
+        $all = array_filter($this->catalog($key), fn($it) => ($it['kind'] ?? 'image') === 'audio');
+        $versions = [];
+        foreach ($all as $it) if ($it['deleted'] === null) $versions[$it['root']] = ($versions[$it['root']] ?? 0) + 1;
+        $albums = [];
+        if ($all) {
+            $q = $this->db->prepare('SELECT ai.image_id, ai.album_id FROM album_items ai JOIN albums a ON a.id=ai.album_id WHERE a.user_id=?'); $q->execute([$this->owner()]);
+            foreach ($q->fetchAll() as $r) if (isset($all[$r['image_id']])) $albums[$r['image_id']][] = (string)$r['album_id'];
+        }
+        $out = [];
+        foreach ($all as $it) {
+            if (($it['deleted'] !== null) !== $trash) continue;
+            $o = is_array($it['options'] ?? null) ? $it['options'] : [];
+            $out[] = ['id'=>$it['id'], 'title'=>(string)($it['title'] ?? ''), 'created'=>$it['created'], 'favorite'=>$it['favorite'], 'deleted'=>$it['deleted'],
+                'mode'=>$it['mode'] ?? ($o['mode'] ?? null), 'engine'=>$it['engine'] ?? ($o['engine'] ?? null), 'operation'=>self::operation($it), 'label'=>$it['label'] ?? null,
+                'duration'=>(float)($it['duration'] ?? 0), 'mime'=>(string)($it['mime'] ?? ''), 'size'=>(int)($it['size'] ?? 0),
+                'parent'=>$it['parent'], 'root'=>$it['root'], 'versions'=>$versions[$it['root']] ?? 0, 'cover_image'=>$it['cover_image'] ?? null,
+                'albums'=>$albums[$it['id']] ?? [], 'transcript'=>isset($it['transcript']) && $it['transcript'] !== '',
+                'lyrics'=>isset($o['song']['lyrics']) && trim((string)$o['song']['lyrics']) !== '', 'style'=>mb_substr((string)($o['song']['style'] ?? ''), 0, 200),
+                'text'=>mb_substr((string)($o['text'] ?? ($it['transcript'] ?? '')), 0, 200), 'hidden'=>$it['hidden']];
+        }
+        return $out;
     }
 
     private function thumbnail(string $bytes): string
@@ -652,15 +902,23 @@ final class Vault
         return $items;
     }
 
+    /** What an item is: an image, a video or an audio track. */
+    public static function kindOf(array $it): string
+    {
+        $kind = $it['kind'] ?? 'image';
+        return $kind === 'video' || $kind === 'audio' ? $kind : 'image';
+    }
+
     /** Compact listing entry: the viewer loads the full metadata separately. */
     private function summary(array $it, int $versions): array
     {
-        $video = ($it['kind'] ?? 'image') === 'video';
+        $kind = self::kindOf($it); $timed = $kind !== 'image';
         return ['id'=>$it['id'],'title'=>(string)($it['title'] ?? ''),'prompt'=>mb_substr((string)($it['prompt'] ?? ''),0,300),'label'=>$it['label'] ?? null,
             'width'=>(int)$it['width'],'height'=>(int)$it['height'],'created'=>$it['created'],'favorite'=>$it['favorite'],'deleted'=>$it['deleted'],
             'operation'=>self::operation($it),'parent'=>$it['parent'],'root'=>$it['root'],'versions'=>$versions,'model'=>$it['options']['model'] ?? null,
-            'kind'=>$video ? 'video' : 'image','hidden'=>$it['hidden'],'stack'=>$it['stack']]
-            + ($video ? ['duration'=>(float)($it['duration'] ?? 0)] : [])
+            'kind'=>$kind,'hidden'=>$it['hidden'],'stack'=>$it['stack']]
+            + ($timed ? ['duration'=>(float)($it['duration'] ?? 0)] : [])
+            + ($kind === 'audio' ? ['mode'=>$it['mode'] ?? ($it['options']['mode'] ?? null), 'engine'=>$it['engine'] ?? ($it['options']['engine'] ?? null)] : [])
             + (isset($it['source']) ? ['source'=>$it['source']] : []);
     }
 
@@ -702,7 +960,9 @@ final class Vault
             if ($hidden !== null && $it['hidden'] !== $hidden) return false;
             if (isset($apart[$it['id']])) return false;
             if ($favorites && !$it['favorite']) return false;
-            if ($kind !== null && (($it['kind'] ?? 'image') === 'video' ? 'video' : 'image') !== $kind) return false;
+            // Audio tracks live in the Audio section: a view lists them only when it asks for them.
+            $k = self::kindOf($it);
+            if ($kind === null ? $k === 'audio' : $k !== $kind) return false;
             if ($origin !== null && self::origin($it) !== $origin) return false;
             if ($members !== null && !isset($members[$it['id']])) return false;
             // The search looks at what was asked for (the prompt, as typed and as sent) and at labels such as
@@ -930,7 +1190,9 @@ final class Vault
     // Removing an item from an album, or the album itself, leaves the item in the library (back in it, when no other
     // album keeps it out). Purging an item takes it out of its albums.
     // -----------------------------------------------------------------------------------------------------------------
-    public const ALBUM_KINDS = ['story', 'comic', 'vn'];
+    public const ALBUM_KINDS = ['story', 'comic', 'vn', 'music', 'covers'];
+    /** Albums a story made (they carry its id). "music": an album of tracks of the Audio section; "covers": the one the covers of the tracks go into. */
+    public const STORY_ALBUMS = ['story', 'comic', 'vn'];
 
     /** Ids of the items in albums kept out of the library. @return array<string,true> */
     private function apart(): array
@@ -977,7 +1239,8 @@ final class Vault
     {
         $meta = json_decode(Crypto::open((string)$r['meta'], $key, 'album:'.$r['id']), true, 16, JSON_THROW_ON_ERROR);
         $kind = in_array($meta['kind'] ?? null, self::ALBUM_KINDS, true) ? $meta['kind'] : null;
-        return ['name'=>(string)$meta['name'], 'kind'=>$kind, 'story'=>$kind !== null && is_string($meta['story'] ?? null) ? $meta['story'] : null];
+        return ['name'=>(string)$meta['name'], 'kind'=>$kind, 'story'=>in_array($kind, self::STORY_ALBUMS, true) && is_string($meta['story'] ?? null) ? $meta['story'] : null,
+            'art'=>is_string($meta['art'] ?? null) ? $meta['art'] : null];
     }
 
     /**
@@ -996,11 +1259,18 @@ final class Vault
         // The story an album was made by, while it exists (a deleted story leaves its album).
         $q = $this->db->prepare('SELECT id FROM stories WHERE user_id=?'); $q->execute([$this->owner()]);
         $stories = array_fill_keys($q->fetchAll(\PDO::FETCH_COLUMN), true);
-        $albums = [];
+        $albums = []; $live = null;
         foreach ($rows as $r) {
             $meta = self::openAlbum($r, $key);
-            $albums[] = ['id'=>(string)$r['id'],'name'=>$meta['name'],'count'=>(int)$r['count'],'cover'=>$r['cover'],'created'=>(int)$r['created'],
-                'library'=>(int)$r['library'] !== 0,'kind'=>$meta['kind'],'story'=>$meta['story'] !== null && isset($stories[$meta['story']]) ? $meta['story'] : null];
+            // A music album shows the cover chosen for it while that picture is in the library, else its newest track's.
+            $cover = $r['cover'];
+            if ($meta['art'] !== null) {
+                if ($live === null) { $q = $this->db->prepare('SELECT id FROM images WHERE user_id=? AND deleted IS NULL'); $q->execute([$this->owner()]); $live = array_fill_keys($q->fetchAll(\PDO::FETCH_COLUMN), true); }
+                if (isset($live[$meta['art']])) $cover = $meta['art'];
+            }
+            $albums[] = ['id'=>(string)$r['id'],'name'=>$meta['name'],'count'=>(int)$r['count'],'cover'=>$cover,'created'=>(int)$r['created'],
+                'library'=>(int)$r['library'] !== 0,'kind'=>$meta['kind'],'story'=>$meta['story'] !== null && isset($stories[$meta['story']]) ? $meta['story'] : null]
+                + ($meta['kind'] === 'music' ? ['art'=>$meta['art']] : []);
         }
         $keys = array_combine(array_column($albums, 'id'), array_map(fn($a) => self::sortKey($a['name']), $albums));
         usort($albums, fn($a, $b) => $keys[$a['id']] <=> $keys[$b['id']]);
@@ -1019,11 +1289,17 @@ final class Vault
         $name = self::albumName($name); $id = bin2hex(random_bytes(16));
         $meta = ['name'=>$name];
         if ($made !== null) {
-            if (!in_array($made['kind'] ?? null, self::ALBUM_KINDS, true) || !is_string($made['story'] ?? null)) throw new \LogicException('Invalid album origin.');
-            self::validId($made['story']);
-            $meta += ['kind'=>$made['kind'], 'story'=>$made['story']];
+            $kind = $made['kind'] ?? null;
+            if (!in_array($kind, self::ALBUM_KINDS, true)) throw new \LogicException('Invalid album origin.');
+            if (in_array($kind, self::STORY_ALBUMS, true)) {
+                if (!is_string($made['story'] ?? null)) throw new \LogicException('Invalid album origin.');
+                self::validId($made['story']);
+                $meta += ['kind'=>$kind, 'story'=>$made['story']];
+            } else $meta['kind'] = $kind;
         }
-        $library ??= $made === null;
+        // The albums of the stories and the covers of the tracks keep their pictures out of the library; a music album
+        // holds tracks, which the library of images never shows anyway.
+        $library ??= $made === null || ($made['kind'] ?? null) === 'music';
         $q = $this->db->prepare('INSERT INTO albums(id,user_id,meta,created,library) VALUES(?,?,CAST(? AS BLOB),?,?)');
         $q->execute([$id, $this->owner(), $this->sealAlbum($id, $meta, $key), time(), $library ? 1 : 0]);
         return ['id'=>$id,'name'=>$name,'count'=>0,'cover'=>null,'created'=>time(),'library'=>$library,'kind'=>$meta['kind'] ?? null,'story'=>$meta['story'] ?? null];
@@ -1044,7 +1320,8 @@ final class Vault
     public function renameAlbum(string $id, string $name, string $key): void
     {
         $meta = self::openAlbum($this->album($id), $key); $name = self::albumName($name);
-        $meta = ['name'=>$name] + ($meta['kind'] !== null ? ['kind'=>$meta['kind'], 'story'=>$meta['story']] : []);
+        $meta = ['name'=>$name] + ($meta['kind'] !== null ? ['kind'=>$meta['kind']] : []) + ($meta['story'] !== null ? ['story'=>$meta['story']] : [])
+            + ($meta['art'] !== null ? ['art'=>$meta['art']] : []);
         $this->db->prepare('UPDATE albums SET meta=CAST(? AS BLOB) WHERE id=? AND user_id=?')->execute([$this->sealAlbum($id, $meta, $key), $id, $this->owner()]);
     }
 
@@ -1052,10 +1329,30 @@ final class Vault
     public function adoptAlbum(string $id, array $made, string $key): void
     {
         $meta = self::openAlbum($this->album($id), $key);
-        if (!in_array($made['kind'] ?? null, self::ALBUM_KINDS, true) || !is_string($made['story'] ?? null)) throw new \LogicException('Invalid album origin.');
+        if (!in_array($made['kind'] ?? null, self::STORY_ALBUMS, true) || !is_string($made['story'] ?? null)) throw new \LogicException('Invalid album origin.');
         self::validId($made['story']);
         $this->db->prepare('UPDATE albums SET meta=CAST(? AS BLOB), library=0 WHERE id=? AND user_id=?')
             ->execute([$this->sealAlbum($id, ['name'=>$meta['name'], 'kind'=>$made['kind'], 'story'=>$made['story']], $key), $id, $this->owner()]);
+    }
+
+    /** The cover of a music album: a picture of the library, or none (null: its newest track's). */
+    public function setAlbumArt(string $id, ?string $imageId, string $key): void
+    {
+        $meta = self::openAlbum($this->album($id), $key);
+        if ($meta['kind'] !== 'music') throw new HttpError(422, t('Only a music album has a cover of its own.'));
+        if ($imageId !== null) $this->still($imageId, $key);
+        $sealed = ['name'=>$meta['name'], 'kind'=>'music'] + ($imageId !== null ? ['art'=>$imageId] : []);
+        $this->db->prepare('UPDATE albums SET meta=CAST(? AS BLOB) WHERE id=? AND user_id=?')->execute([$this->sealAlbum($id, $sealed, $key), $id, $this->owner()]);
+    }
+
+    /**
+     * The album the covers of the tracks go into, made the first time one is asked for: kept out of the library like the
+     * albums of the stories, until the owner says otherwise.
+     */
+    public function coversAlbum(string $key): string
+    {
+        foreach ($this->albums($key) as $a) if ($a['kind'] === 'covers') return $a['id'];
+        return $this->createAlbum(t('Music covers'), $key, ['kind'=>'covers'])['id'];
     }
 
     /** Whether the album's items show in the library (true) or only in the album (false). */

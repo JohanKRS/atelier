@@ -50,11 +50,15 @@ The same story can become something else.
 - **Comics and manga.** The writer adapts chapters into pages: a script for every panel, a storyboard, a lettering sample, and then the drawn page. Download the result as PDF or CBZ.
 - **Visual novels.** Scenes with choices, variables and several endings, with sprites, backgrounds and CGs. Play it right in the browser, then export a Ren'Py project ready to run.
 
+## Voices and music
+
+The **Audio** section makes voices and songs with open models on the same Colab GPU: five voice models (cloning your own voice too) and four music models, each with its pros, cons and the GPU it needs. Write the lyrics once and Atelier sends them in the form each model reads. Versions as a tree, music albums, covers and posters from the image generator, and a sound editor.
+
 ![A manga page next to its storyboard and its panel-by-panel script](docs/screenshots/comics.webp)
 
 ## And also
 
-- **Claude can use it too.** A built-in MCP server lets Claude, or any MCP client, use the whole studio: make, edit, clean, crop, expand and upscale pictures, run Fotorrealista and Melhorar, keep the library and its albums, ask the GPU for pictures and videos, and work on your stories with the same tools the app's writer has.
+- **Claude can use it too.** A built-in MCP server lets Claude, or any MCP client, use the whole studio: make, edit, clean, crop, expand and upscale pictures, run Fotorrealista and Melhorar, keep the library and its albums, ask the GPU for pictures, videos, voices and songs, and work on your stories with the same tools the app's writer has.
 - **Private by design.** Each account's library is encrypted with a key of its own that its password opens. An administrator can give a forgotten password a new one, which also lets them in, unless the account turns that off; then not even the admin can look inside. No analytics, no trackers, no outside fonts. The only calls that leave your server go to the AI providers you chose.
 - **Room for a few people.** One install can hold several accounts, each with its own library and keys.
 - **Knows what things cost.** An estimate before you generate, the real cost afterwards, and, if you like, a running balance for each provider.

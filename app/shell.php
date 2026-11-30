@@ -62,7 +62,11 @@ $iconVersion = Studio\iconVersion();
       <button type="button" data-section="images" aria-pressed="true" title="<?= e('Images') ?>"><span data-icon="image"></span><span><?= e('Images') ?></span></button>
       <button type="button" data-section="stories" aria-pressed="false" title="<?= e('Stories') ?>"><span data-icon="book"></span><span><?= e('Stories') ?></span></button>
       <button type="button" data-section="vn" aria-pressed="false" title="<?= e('Visual novels: a script with choices, routes and endings, sprites, backgrounds, a playable preview and Ren\'Py') ?>"><span data-icon="dialogue"></span><span>Visual Novel</span></button>
+      <button type="button" data-section="audio" aria-pressed="false" title="<?= e('Audio: voices and songs made on your GPU (Colab), with covers, versions and albums') ?>"><span data-icon="music"></span><span><?= e('Audio') ?></span></button>
     </div>
+    <label class="section-select"><span class="sr-only"><?= e('Section') ?></span><select id="section-select">
+      <option value="images"><?= e('Images') ?></option><option value="stories"><?= e('Stories') ?></option><option value="vn">Visual Novel</option><option value="audio"><?= e('Audio') ?></option>
+    </select></label>
     <span class="grow"></span>
     <button id="activity" class="activity" type="button" hidden><span class="spinner small" aria-hidden="true"></span><span id="activity-text"></span></button>
     <button id="gpu-chip" class="balance-chip gpu-chip" type="button" hidden><span class="gpu-dot" aria-hidden="true"></span><span class="balance-label">GPU</span><span class="balance-text" id="gpu-chip-text"></span></button>
@@ -231,6 +235,8 @@ from behind, looking at the sea') ?>"></textarea></label>
     </section>
     <section class="story" id="story" hidden></section>
   </div>
+
+  <div class="audio" id="audio-view" hidden></div>
 </div>
 
 <dialog id="story-doc-dialog" class="sheet wide story-doc-sheet" aria-labelledby="story-doc-title">
@@ -895,11 +901,11 @@ from behind, looking at the sea') ?>"></textarea></label>
           <ol>
             <li><?= e('Make a token here and copy it.') ?></li>
             <li><?= e('Open the notebook in Colab. In Secrets (the key on the left), add ATELIER_URL with this site\'s address and ATELIER_TOKEN with the token, with notebook access on. HF_TOKEN and CIVITAI_TOKEN are only for models and LoRAs that ask you to sign in.') ?></li>
-            <li><?= e('Choose the A100 or G4 GPU (Runtime › Change runtime type) and Runtime › Run all. Other GPUs, such as the L4, are too small for the models. Requests made meanwhile wait in line.') ?></li>
+            <li><?= e('Choose a GPU (Runtime › Change runtime type) and Runtime › Run all. Videos and pictures need an A100 or G4; voices and music also run on a T4 or L4, which Colab gives more easily. Requests made meanwhile wait in line.') ?></li>
           </ol>
           <p class="hint"><?= e('In Colab Pro keep the notebook\'s tab open while you use it. An A100 80 GB uses about 7 to 15 compute units per hour, while it is on.') ?></p>
           <p class="hint" id="gpu-license"></p>
-          <p class="hint"><?= e('Colab does not allow deepfakes: don\'t put real people\'s faces in videos or pictures made there.') ?></p>
+          <p class="hint"><?= e('Colab does not allow deepfakes: don\'t put real people\'s faces in videos or pictures made there, and clone only your own voice or one whose owner allowed it.') ?></p>
         </div>
       </section>
 

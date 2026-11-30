@@ -28,6 +28,24 @@ To update an install, replace the app files with the ones from the new zip and k
 - **Password recovery by an administrator**, in **Settings › Name and password**, on for every user until they turn it off. An administrator gives a forgotten password a new one with nothing lost: the same library opens, the user's other sessions end and their MCP access keeps working. In exchange, an administrator can then open that user's library; a user who turns it off can only be opened with their own password, as before. After the update, each user is ready once they sign in or use MCP, and an administrator's first request makes the recovery key. When an administrator gives up the role or is deleted, the recovery key changes.
 - What the first user wrote about themselves as a reader (or the example they start with) stays with them when the administrator role passes to someone else.
 
+### Audio
+
+- **A new Audio section**, next to Images, Stories and Visual Novel: voices and songs made on the GPU (the same Colab notebook as the videos and the GPU pictures), and sounds imported from the computer or recorded with the microphone. On a computer the sections are tabs at the top; on a phone they are a drop-down.
+- **Voices**, with five models to choose from, each with its pros and cons, the GPU it needs, its download size and its license: Higgs Audio v3 (the most expressive, emotions and sounds marked in the text), VoxCPM2 (clones the voice and the way of speaking, runs on a T4), Qwen3-TTS (ready voices directed in plain words), Fish Audio Drama 3 (the best rated, needs an A100 80 GB or a G4) and ZONOS3-Mini (emotion and whisper by dose, ready Brazilian Portuguese voices). A voice can be one of the model's own, described in words, or cloned from a recording, only with the confirmation that the voice is yours or that its owner allowed it.
+- **Music**, with four models: ACE-Step 1.5 (fast, with or without vocals, tempo, key, remix), YuE2 (the best vocals, sings the melody of a track in a new style), MiniMax Music 3 (polished vocals and arrangement) and Stable Audio 3 (instrumentals, single instruments and sound effects). The lyrics are written once, with the parts as tags (`[Verse]`, `[Chorus - powerful]`), and the style, vocals, arrangement, tempo, key and meter apart; the server puts them in the form each model reads (tags and parameters for ACE-Step, a clean list for YuE2, the three-part caption for MiniMax, one prompt with its TrackType for Stable Audio). **See what goes to the model** shows it before making the track, and the details keep it.
+- **The helper** (Claude, GPT or Gemini, with the account's keys) writes or revises the lyrics and the style for the chosen model, or prepares a voice's text with the marks that model reads.
+- **Versions as a tree** (a new version, a remix, a new style, an edit) and **music albums**, with a **cover** or a **poster** for a track or an album made with the image generator from its title, style and lyrics. Until one is chosen, a new track's cover is a picture of its wave.
+- **Reuse and edit**: use the lyrics of a song in a new one, say the same text in another voice, clone a voice of the library, make a song again after changing its lyrics, and the **sound editor**: keep or cut out a stretch, fades and volume, saved as a new version.
+- **Settings › GPU** and the notebook: videos and pictures still need an A100 or a G4, but voices and music also run on a **T4 or an L4**, which Colab gives more easily. On those the notebook makes the voices and songs whose model fits, and the rest waits in line for a larger GPU.
+
+### MCP
+
+- The Audio section over MCP, with the same rules as the page: `list_audio_models`, `make_voice`, `make_music`, `improve_audio_prompt`, `edit_audio`, `import_audio`, `list_audio`, `get_audio` (a download link), `update_audio`, `make_audio_cover` and `set_audio_cover`, and music albums with `create_album` (`music: true`) and `update_album`. The lyrics and the description go to each model in its own form, as from the page.
+
+### GPU notebook
+
+- Worker 1.3: voices and music (music in ComfyUI from its official templates, voices each in an environment of its own, all on 127.0.0.1 inside the runtime), the sound editor with ffmpeg, and a check of each model against the GPU it got. These models have not run on a real GPU yet.
+
 ## [1.7.0] - 2026-11-26
 
 ### Pictures on the GPU
