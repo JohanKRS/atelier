@@ -255,6 +255,26 @@ final class Gpu
         return $this->rowOf($this->owner());
     }
 
+    /**
+     * The GPU this account shows, turns off and gives its idle minutes, as the page shows it: its own notebook while it is
+     * on, else that of an account that shares its GPU with it and is on, else its own once it has a worker token, else
+     * the first GPU shared with it. Whoever uses a shared GPU manages it as its owner does, short of its token: it can
+     * already keep it busy with requests, and one person with several accounts on one Colab starts it from any of them.
+     * @return array{id:string,name:?string} name is the other account's, null for the account itself
+     */
+    private function target(): array
+    {
+        $row = $this->row(); $self = ['id'=>$this->owner(), 'name'=>null];
+        if ($this->workerOf($row) !== null) return $self;
+        $first = null;
+        foreach ((new GpuShares($this->vault))->received($this->owner()) as $s) {
+            if ($s['state'] !== 'on') continue;
+            if ($this->workerOf($this->rowOf($s['host'])) !== null) return ['id'=>$s['host'], 'name'=>$s['name']];
+            $first ??= ['id'=>$s['host'], 'name'=>$s['name']];
+        }
+        return $row !== null && $row['token_id'] !== null ? $self : ($first ?? $self);
+    }
+
     private function rowOf(string $userId): ?array
     {
         $q = $this->vault->db->prepare('SELECT * FROM gpu_workers WHERE user_id=?'); $q->execute([$userId]);
@@ -288,16 +308,14 @@ final class Gpu
     {
         $row = $this->row(); $now = time();
         $state = is_string($row['state'] ?? null) ? json_decode((string)$row['state'], true) : null;
-        $idle = (int)($row['idle_minutes'] ?? 15);
         $worker = $this->workerOf($row); $alive = $worker !== null;
         $shares = new GpuShares($this->vault);
         $shared = $shares->received($this->owner());
-        foreach ($shared as $s) {
-            if ($worker !== null) break;
-            if ($s['state'] !== 'on' || ($w = $this->workerOf($this->rowOf($s['host']))) === null) continue;
-            // Another account's GPU: only that account turns it off or changes its idle minutes.
-            $worker = $w + ['host'=>$s['name']];
-        }
+        // The GPU another account shares with this one, when it is on or this account has none of its own: this account
+        // manages it (turns it off, gives its idle minutes) as that account does.
+        $target = $this->target();
+        if ($target['name'] !== null) $worker = ($w = $this->workerOf($this->rowOf($target['id']))) === null ? null : $w + ['host'=>$target['name']];
+        $idle = (int)($this->rowOf($target['id'])['idle_minutes'] ?? 15);
         // The last notebook turned itself off because Colab gave it a GPU too small for the models: the page says so
         // for a few hours, so whoever started it learns what to change.
         $last = null;
@@ -306,7 +324,7 @@ final class Gpu
         $q = $this->vault->db->prepare("SELECT status, COUNT(*) AS n FROM jobs WHERE user_id=? AND runner='gpu' AND status IN ('queued','running','cancelling') GROUP BY status");
         $q->execute([$this->owner()]); $counts = array_column($q->fetchAll(), 'n', 'status');
         return ['token'=>$row !== null && $row['token_id'] !== null ? ['created'=>(int)$row['created'], 'used'=>$row['used'] === null ? null : (int)$row['used']] : null,
-            'worker'=>$worker, 'last'=>$last, 'shares'=>$shares->offers($this->owner()), 'shared'=>$shared, 'idle_minutes'=>$idle, 'idle_choices'=>self::IDLE_CHOICES,
+            'worker'=>$worker, 'last'=>$last, 'shares'=>$shares->offers($this->owner()), 'shared'=>$shared, 'host'=>$target['name'], 'idle_minutes'=>$idle, 'idle_choices'=>self::IDLE_CHOICES,
             'pictures'=>$this->pictureFormat() + ['range'=>self::JPEG_QUALITY], 'queued'=>(int)($counts['queued'] ?? 0),
             'running'=>(int)($counts['running'] ?? 0) + (int)($counts['cancelling'] ?? 0), 'notebook'=>(string)($this->config['video_notebook'] ?? self::NOTEBOOK),
             'engines'=>self::engines(), 'image_engines'=>self::imageEngines(), 'audio_engines'=>Audio::shown()['engines'], 'model3d_engines'=>Model3d::shown()['engines'], 'now'=>$now];
@@ -348,20 +366,25 @@ final class Gpu
     public function setIdleMinutes(int $minutes): void
     {
         if (!in_array($minutes, self::IDLE_CHOICES, true)) throw new HttpError(422, t('Choose how many minutes without requests turn the GPU off.'));
-        $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET idle_minutes=? WHERE user_id=?')->execute([$minutes, $this->owner()]);
+        $target = $this->target()['id'];
+        $this->ensureRow($target);
+        $this->vault->db->prepare('UPDATE gpu_workers SET idle_minutes=? WHERE user_id=?')->execute([$minutes, $target]);
     }
 
-    /** Asks the worker that is on to turn its runtime off now (it finishes the video it is making first, unless cancelled). */
+    /**
+     * Asks the worker that is on to turn its runtime off now (it finishes the video it is making first, unless cancelled):
+     * this account's own, or the one of the account whose GPU it uses (target).
+     */
     public function requestStop(): void
     {
-        $this->ensureRow();
-        $this->vault->db->prepare('UPDATE gpu_workers SET stop=? WHERE user_id=?')->execute([time(), $this->owner()]);
+        $target = $this->target()['id'];
+        $this->ensureRow($target);
+        $this->vault->db->prepare('UPDATE gpu_workers SET stop=? WHERE user_id=?')->execute([time(), $target]);
     }
 
-    private function ensureRow(): void
+    private function ensureRow(?string $userId = null): void
     {
-        $this->vault->db->prepare('INSERT OR IGNORE INTO gpu_workers(user_id) VALUES(?)')->execute([$this->owner()]);
+        $this->vault->db->prepare('INSERT OR IGNORE INTO gpu_workers(user_id) VALUES(?)')->execute([$userId ?? $this->owner()]);
     }
 
     /** A stop asked for after this session of the worker started (an older one must not turn off the next session). */

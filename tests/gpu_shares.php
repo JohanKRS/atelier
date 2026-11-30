@@ -92,6 +92,29 @@ try{
     check($status['shared'][0]['state']==='on'&&$status['shares'][0]['name']!=='Trabalho','and the GPUs shared with it, and the accounts it could share its own with');
     $vault->useOwner($host['id']);
     check(!isset((new Gpu($vault))->status()['worker']['host']),'the host sees its own notebook');
+    // The account manages that GPU as the host does (one person may run one Colab for several accounts): it turns it off
+    // and chooses its idle minutes, which are the host's, from its own account.
+    $vault->useOwner($guest['id']);
+    $guestGpu=new Gpu($vault);
+    $guestGpu->setIdleMinutes(60);$guestGpu->requestStop();
+    $directives=$hostGpu->directives();
+    check($directives['idle_minutes']===60&&$directives['stop']===true,'the account turns the shared GPU off and sets its idle minutes, the host\'s own');
+    $status=$guestGpu->status();
+    check($status['host']==='Johan'&&$status['idle_minutes']===60&&$status['worker']['stopping']===true,'and sees them as the host does');
+    check((int)$vault->db->query("SELECT COUNT(*) FROM gpu_workers WHERE user_id='".$guest['id']."'")->fetchColumn()===0,'without a GPU of its own being made for it');
+    $hostGpu->bye('asked');
+    $status=$guestGpu->status();
+    check($status['worker']===null&&$status['host']==='Johan'&&$status['idle_minutes']===60,'off, it is still the GPU the account manages and turns on');
+    $guestToken=$guestGpu->issueToken($guest['id'],$guestKey);
+    $status=$guestGpu->status();
+    check($status['host']===null&&$status['idle_minutes']===15,'an account with a token of its own manages its own GPU while the shared one is off');
+    $guestGpu->forUser($guest['id'])->heartbeat(['phase'=>'ready','started'=>time()]);$hostGpu->heartbeat(['phase'=>'ready','started'=>time(),'idle_since'=>time()]);
+    check($guestGpu->status()['host']===null&&!isset($guestGpu->status()['worker']['host']),'and its own notebook first while both are on');
+    $guestGpu->revokeToken($guest['id']);
+    check($guestGpu->status()['worker']['host']==='Johan','without it, the shared one again');
+    $vault->useOwner($host['id']);
+    (new Gpu($vault))->setIdleMinutes(15);
+    check((new Gpu($vault))->status()['host']===null&&$hostGpu->directives()['idle_minutes']===15,'the host keeps managing its own GPU');
 
     // An account that turned password recovery off says yes the same way.
     $shares->answer($closed['id'],$closedKey,$host['id'],true);

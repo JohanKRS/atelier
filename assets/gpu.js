@@ -84,6 +84,7 @@ export function createGpu(ctx) {
       // Without a notebook of its own, the account may use the GPU another account shares with it.
       const using = (s.shared || []).filter(x => x.state === 'on' || x.state === 'waiting'), asked = (s.shared || []).find(x => x.state === 'ask');
       return { on: false, text: s.token ? t('The GPU is off. Requests wait until you turn it on in Colab.')
+        : s.host ? t('{name}\'s GPU is off. Turn it on from here too: open the notebook in Colab, which connects with {name}\'s worker token, and run it. Your requests wait until then.', { name: s.host })
         : using.length ? t('{name}\'s GPU is off. Your requests wait until it is turned on in Colab.', { name: using.map(x => x.name).join(', ') })
         : asked ? t('{name} shares their GPU with you: say yes in Settings › GPU.', { name: asked.name }) : t('The GPU is not set up yet. Open Settings › GPU.') };
     }
@@ -134,24 +135,28 @@ export function createGpu(ctx) {
     const status = gpu.status; if (!status) return;
     const w = worker(), s = summary(), card = $('#gpu-card');
     card.classList.toggle('on', !!w);
-    $('#gpu-state').textContent = !w ? t('Off') : w.host ? t('{name}\'s GPU is on: {gpu}', { name: w.host, gpu: gpuName(w) || 'GPU' }) : t('On: {gpu}', { gpu: gpuName(w) || 'GPU' });
+    $('#gpu-state').textContent = !w ? (status.host && !status.token ? t('{name}\'s GPU is off', { name: status.host }) : t('Off')) : w.host ? t('{name}\'s GPU is on: {gpu}', { name: w.host, gpu: gpuName(w) || 'GPU' }) : t('On: {gpu}', { gpu: gpuName(w) || 'GPU' });
     const lines = w ? [phaseLine(w)] : [s.text];
-    if (w?.host) lines.push(t('Shared by {name}: only they can turn it off or change when it turns off by itself.', { name: w.host }));
+    if (w?.host) lines.push(t('Shared by {name}: you can turn it off and choose when it turns off by itself from here too.', { name: w.host }));
     if (w?.phase === 'ready' && w.off_at) lines.push(t('It turns off by itself at {time} if no request comes.', { time: new Date(w.off_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
     if (w?.stopping) lines.push(t('Turning off: it finishes what it is making first.'));
     if (status.queued || status.running) lines.push(t('{queued} waiting, {running} being made.', { queued: number(status.queued), running: number(status.running) }));
     if (w?.started) lines.push(t('On since {time}.', { time: dateTime(w.started) }));
     $('#gpu-detail').textContent = lines.filter(Boolean).map(l => /[.!?:…]$/.test(l) ? l : `${l}.`).join(' ');
     $('#gpu-detail').classList.toggle('warn', !!s.wrong);
-    $('#gpu-stop').hidden = !w || !!w.stopping || !!w.host;
+    $('#gpu-stop').hidden = !w || !!w.stopping;
     $('#gpu-notebook').href = status.notebook;
     const token = status.token;
-    $('#gpu-token-status').textContent = token ? t('Active token, made on {created}. {used}', { created: dateTime(token.created), used: token.used ? t('Last used on {used}.', { used: dateTime(token.used) }) : t('Not used yet.') }) : t('No token yet: make one to connect the notebook.');
+    $('#gpu-token-status').textContent = token ? t('Active token, made on {created}. {used}', { created: dateTime(token.created), used: token.used ? t('Last used on {used}.', { used: dateTime(token.used) }) : t('Not used yet.') })
+      : status.host ? t('No token of your own, and none is needed for {name}\'s GPU: its notebook connects with {name}\'s token. Make one only for a notebook of this account.', { name: status.host })
+      : t('No token yet: make one to connect the notebook.');
     $('#gpu-revoke').hidden = !token;
     $('#gpu-token').textContent = token ? t('Make a new token') : t('Make a token');
     const idle = $('#gpu-idle');
     if (idle.options.length !== status.idle_choices.length) idle.replaceChildren(...status.idle_choices.map(m => h('option', { value: String(m) }, t('{n} minutes without requests', { n: number(m) }))));
     if (document.activeElement !== idle) idle.value = String(status.idle_minutes);
+    $('#gpu-idle-note').hidden = !status.host;
+    if (status.host) $('#gpu-idle-note').textContent = t('This is the time of {name}\'s GPU, which you use: it counts for {name} too.', { name: status.host });
     const pictures = status.pictures || { jpeg: false, quality: 85 }, quality = $('#gpu-quality');
     $('#gpu-jpeg').checked = !!pictures.jpeg; $('#gpu-quality-wrap').hidden = !pictures.jpeg;
     if (pictures.range) { quality.min = String(pictures.range[0]); quality.max = String(pictures.range[1]); }

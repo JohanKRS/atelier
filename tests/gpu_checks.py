@@ -592,6 +592,11 @@ check(item['kind'] == 'video' and item['title'] == 'Pipa' and item['prompt'] == 
 check(job(owner, shared_video) is None and request('detail&id=' + done['image_ids'][0])[0] == 404, 'the owner sees neither the request nor the video')
 run = Run(token)
 until(lambda: (guest.request('gpu')[1]['worker'] or {}).get('host') == 'dono', 30, 'the account to see the owner\'s notebook as its GPU')
+idle_before = request('gpu')[1]['idle_minutes']
+seen_by_guest = guest.request('gpu-idle', {'minutes': 45})[1]
+check(seen_by_guest['host'] == 'dono' and seen_by_guest['idle_minutes'] == 45 and request('gpu')[1]['idle_minutes'] == 45,
+      'the account chooses when the shared GPU turns off by itself, for its owner too')
+request('gpu-idle', {'minutes': idle_before})
 check(guest.request('gpu-share-answer', {'host': seen['shared'][0]['host'], 'use': False})[1]['worker'] is None, 'saying no, the account no longer sees that GPU')
 check([o['state'] for o in request('gpu')[1]['shares'] if o['name'] == 'convidado'] == ['off'], 'and the owner sees the no')
 waiting = new_id()
@@ -602,6 +607,11 @@ request('gpu-stop', {})
 check(run.wait() == 'asked', 'the owner turns the notebook off')
 guest.request('cancel', {'id': waiting})
 check(guest.request('gpu-share-answer', {'host': seen['shared'][0]['host'], 'use': True})[1]['shared'][0]['state'] == 'on', 'yes again works again')
+# One person, several accounts, one Colab: the account turns the shared notebook off from its own settings.
+run = Run(token)
+until(lambda: (guest.request('gpu')[1]['worker'] or {}).get('host') == 'dono', 30, 'the account to see the owner\'s notebook again')
+check(guest.request('gpu-stop', {})[1]['worker']['stopping'] is True, 'the account asks the shared GPU to turn off')
+check(run.wait() == 'asked', 'and the owner\'s notebook turns off')
 check(request('gpu-share', {'user': made_user['user']['id'], 'on': False})[0] == 200 and guest.request('gpu')[1]['shared'] == [], 'the owner can stop sharing')
 check(request('user-delete', {'id': made_user['user']['id'], 'password': password})[0] == 200, 'the account is deleted')
 # Deleting it asked for the owner's password, which counts against the owner's 8 confirmations per 15 minutes; the
