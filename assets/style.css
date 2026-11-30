@@ -350,7 +350,9 @@ summary:hover { color: var(--text); }
 .btn.ghost.danger-text:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .feed-loading { display: grid; place-items: center; padding: 18vh 0; }
 @media (max-width: 1640px) {
-  .toolbar-main .search { width: 190px; }
+  /* Six filters (with 3D) and the rest on one line at 1440 px: a narrower search and tighter filters. */
+  .toolbar-main .search { width: 172px; }
+  #origin-filter button { padding-left: 9px; padding-right: 9px; }
   #select-mode { padding: 0 8px; }
   #select-mode span:last-child { display: none; }
   /* Ocultas keeps only its eye, and the count gives way, so the toolbar stays on one line on a laptop. */
@@ -967,8 +969,9 @@ select.compact-select { width: auto; min-height: 30px; padding: 4px 26px 4px 9px
   .toolbar-main { gap: 8px; }
   #select-mode span:last-child, #view-button #sort-label { display: none; }
   .segmented button { padding: 5px 9px; }
-  /* Five filters fit a phone: Ocultas keeps only its eye. */
+  /* Six filters fit a phone of 360 px: Ocultas keeps only its eye, and the filters are tighter. */
   #origin-filter .seg-text { display: none; }
+  #origin-filter button { padding-left: 7px; padding-right: 7px; }
   .justified { --row: 120px; }
   #viewer-prev, #viewer-next, .bar-divider { display: none; }
   .sheet { padding: 16px; }

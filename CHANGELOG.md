@@ -35,7 +35,7 @@ To update an install, replace the app files with the ones from the new zip and k
 
 ### GPU notebook
 
-- Worker 1.4: 3D models in ComfyUI from its official templates (Pixal3D, TRELLIS.2, TripoSplat; Idol on TripoSplat's graph), with the progress of each step, a check of the GPU (meshes need an A100 or a G4, splats run on a T4 or an L4) and advice when a model runs out of memory. The 3D models download 3.6 GB (splats) to 9 GB (meshes) the first time in a session, 5 GB more for Pixal3D's extra views. Like the audio models, they have not run on a real GPU yet.
+- Worker 1.4: 3D models in ComfyUI from its official templates (Pixal3D, TRELLIS.2, Idol, TripoSplat), with the progress of each step, a check of the GPU (meshes need an A100 or a G4, splats run on a T4 or an L4) and advice when a model runs out of memory. The 3D models download 3.6 GB (splats) to 9 GB (meshes) the first time in a session, 5 GB more for Pixal3D's extra views. Like the audio models, they have not run on a real GPU yet.
 - Worker 1.3: voices and music (music in ComfyUI from its official templates, voices each in an environment of its own, all on 127.0.0.1 inside the runtime), the sound editor with ffmpeg, and a check of each model against the GPU it got. These models have not run on a real GPU yet.
 
 ## [1.7.0] - 2026-11-26
