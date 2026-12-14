@@ -55,6 +55,9 @@ final class Vault
                 created INTEGER NOT NULL, content BLOB NOT NULL);
               CREATE TABLE IF NOT EXISTS gpu_workers (user_id TEXT PRIMARY KEY, token_id TEXT UNIQUE, token_key BLOB, created INTEGER, used INTEGER,
                 seen INTEGER, state TEXT, stop INTEGER NOT NULL DEFAULT 0, idle_minutes INTEGER NOT NULL DEFAULT 15);
+              CREATE TABLE IF NOT EXISTS gpu_shares (host_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, guest_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                offered INTEGER NOT NULL DEFAULT 1, accepted INTEGER, sealed BLOB, created INTEGER NOT NULL, answered INTEGER, PRIMARY KEY (host_id, guest_id));
+              CREATE INDEX IF NOT EXISTS gpu_shares_guest ON gpu_shares(guest_id);
               CREATE INDEX IF NOT EXISTS story_inbox_story ON story_inbox(story_id, created);
               CREATE INDEX IF NOT EXISTS stories_user ON stories(user_id, updated DESC);
               CREATE INDEX IF NOT EXISTS chapters_story ON chapters(story_id, position);
@@ -75,9 +78,10 @@ final class Vault
             // the sealed copies of its library key, of its own secret key and of the recovery secret are sealed (Users); the
             // balance settings and the account's preferences (the reader's settings) are sealed like the API key, and a story's
             // character sheets, its comic adaptation (with the adaptation's own bible, plan and sheets) and a visual novel's
-            // settings and art like its bible.
+            // settings and art like its bible. A worker token's public key (the accounts that share its GPU seal their library
+            // key to it, GpuShares) holds no content either; its secret key is sealed with the token's own secret.
             foreach (['jobs'=>['phase'=>'TEXT', 'preview'=>'INTEGER NOT NULL DEFAULT 0', 'user_id'=>'TEXT', 'started'=>'INTEGER', 'worker_lock'=>'INTEGER NOT NULL DEFAULT 0', 'runner'=>'TEXT', 'progress'=>'TEXT'], 'images'=>['user_id'=>'TEXT', 'position'=>'REAL', 'cover'=>'INTEGER NOT NULL DEFAULT 0', 'hidden'=>'INTEGER NOT NULL DEFAULT 0', 'stack'=>'TEXT'],
-                'users'=>['billing'=>'BLOB', 'claude_key'=>'BLOB', 'prefs'=>'BLOB', 'gemini_key'=>'BLOB', 'box_public'=>'BLOB', 'box_secret'=>'BLOB', 'recovery_key'=>'BLOB', 'escrow'=>'BLOB', 'recoverable'=>'INTEGER NOT NULL DEFAULT 1'], 'albums'=>['library'=>'INTEGER NOT NULL DEFAULT 1'], 'gpu_workers'=>['loras'=>'BLOB', 'picture_jpeg'=>'INTEGER NOT NULL DEFAULT 0', 'picture_quality'=>'INTEGER'], 'stories'=>['cast'=>'BLOB', 'comic'=>'BLOB', 'vn'=>'BLOB', 'vn_art'=>'BLOB', 'comic_notes'=>'BLOB', 'comic_plan'=>'BLOB', 'comic_cast'=>'BLOB']] as $table => $added) {
+                'users'=>['billing'=>'BLOB', 'claude_key'=>'BLOB', 'prefs'=>'BLOB', 'gemini_key'=>'BLOB', 'box_public'=>'BLOB', 'box_secret'=>'BLOB', 'recovery_key'=>'BLOB', 'escrow'=>'BLOB', 'recoverable'=>'INTEGER NOT NULL DEFAULT 1'], 'albums'=>['library'=>'INTEGER NOT NULL DEFAULT 1'], 'gpu_workers'=>['loras'=>'BLOB', 'picture_jpeg'=>'INTEGER NOT NULL DEFAULT 0', 'picture_quality'=>'INTEGER', 'box_public'=>'BLOB', 'box_secret'=>'BLOB'], 'stories'=>['cast'=>'BLOB', 'comic'=>'BLOB', 'vn'=>'BLOB', 'vn_art'=>'BLOB', 'comic_notes'=>'BLOB', 'comic_plan'=>'BLOB', 'comic_cast'=>'BLOB']] as $table => $added) {
                 $columns = array_column($this->db->query("PRAGMA table_info($table)")->fetchAll(), 'name');
                 foreach ($added as $column => $type) {
                     if (in_array($column, $columns, true)) continue;

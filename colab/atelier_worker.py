@@ -3256,6 +3256,9 @@ class Worker:
             self.state.set(phase='setup', message=problem[:300])
         hello = self.api.call('hello')
         log(f'Connected to Atelier as {hello.get("account")} (worker {VERSION}, {self.gpu}{f", {memory // 1024} GB" if memory else ""}).')
+        if hello.get('shared'):
+            # Accounts that share this account's GPU: their requests come here too, each saved in its own library.
+            log(f'This GPU is shared: it also makes the GPU requests of {", ".join(hello["shared"])}, each sent to their own library.')
         if problem:
             raise WrongGpu(problem)
         self.piece = int(hello.get('piece') or self.piece)

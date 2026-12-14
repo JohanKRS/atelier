@@ -56,7 +56,7 @@ A mesma história pode virar outra coisa.
 
 - **O Claude também pode usar.** Um servidor MCP embutido deixa o Claude, ou qualquer cliente MCP, criar imagens e trabalhar nas suas histórias com as mesmas ferramentas do escritor do app.
 - **Privado desde o começo.** A biblioteca de cada conta é criptografada com uma chave própria, que a senha dela abre. Um administrador pode dar uma senha nova a quem esqueceu a sua, o que também o deixa entrar, a não ser que a conta desligue isso; aí nem o administrador consegue olhar dentro. Sem analytics, sem rastreadores, sem fontes de fora. As únicas chamadas que saem do seu servidor vão para os provedores de IA que você escolheu.
-- **Cabem algumas pessoas.** Uma instalação pode ter várias contas, cada uma com a sua biblioteca e as suas chaves.
+- **Cabem algumas pessoas.** Uma instalação pode ter várias contas, cada uma com a sua biblioteca e as suas chaves. Um só notebook do Colab pode atender todas: uma conta compartilha a GPU, as outras dizem sim, e os vídeos, imagens, vozes, músicas e modelos 3D de cada uma continuam indo para a biblioteca dela.
 - **Sabe quanto as coisas custam.** Uma estimativa antes de gerar, o custo real depois e, se quiser, o saldo de cada provedor sendo descontado.
 - **Em português do Brasil e em inglês.**
 

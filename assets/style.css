@@ -597,6 +597,13 @@ details.plain > .stack, details.plain > form { padding-top: 14px; }
 .lora-chosen { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 1.2fr) auto; align-items: center; gap: 8px; }
 .lora-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .lora-chosen input[type=range] { min-width: 0; width: 100%; }
+/* Sharing the GPU (Settings › GPU): the users this GPU is offered to, and the GPUs other users share with this one. */
+.gpu-share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gpu-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.gpu-share-row:first-child { border-top: 0; padding-top: 0; }
+.gpu-share-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gpu-share-text strong { font-weight: 600; overflow-wrap: anywhere; }
+.gpu-share-row .switch { gap: 0; }
 .settings-card, .key-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
 .settings-card h4 { font-size: 13.5px; font-weight: 600; }
 .settings-card input:not([type=checkbox]), .key-card input { background: var(--panel); }

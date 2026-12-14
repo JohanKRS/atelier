@@ -65,6 +65,8 @@ try {
     $vault->useOwner($user['id']);
     // An account used only through MCP gets what password recovery needs too (Users::prepare).
     try { $user=$users->prepare($user,$key); } catch (\Throwable $e) { Studio\logFailure($e); }
+    // And the GPUs other accounts share with it and it said yes to get its key for their current token (GpuShares).
+    try { (new Studio\GpuShares($vault))->prepare($user['id'],$key); } catch (\Throwable $e) { Studio\logFailure($e); }
     Studio\Catalog::use($vault->modelLists($key));
     // Origin is not checked: authentication is a bearer token that a browser never sends on its own, and there are
     // no cookies or CORS headers here, so another site can neither call nor read this endpoint.
