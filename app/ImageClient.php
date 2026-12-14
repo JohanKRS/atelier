@@ -11,6 +11,8 @@ interface ImageClient
 {
     public function withMonitor(\Closure $monitor): ImageClient;
     public function withPreview(\Closure $preview): ImageClient;
+    /** Plans with the text model the person chose (Planner) instead of the client's own; null for its own. */
+    public function withPlanner(?Planner $planner): ImageClient;
     public function paidCount(): int;
     /** @return list<array{model:string,usage:array,kind:string,effort:?string}> */
     public function paid(int $from = 0): array;

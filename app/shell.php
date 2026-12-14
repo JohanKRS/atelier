@@ -149,8 +149,9 @@ from behind, looking at the sea') ?>"></textarea></label>
                 <label><?= e('Moderation') ?><select id="moderation"><option value="low"><?= e('Low') ?></option><option value="auto"><?= e('Automatic') ?></option></select></label>
               </div>
               <p class="hint"><?= e('Previews show partial versions while the image is generated. Each preview has a small extra cost.') ?></p>
-              <div class="stack advanced-only">
-                <label><?= e('Prompt planning') ?><select id="thinking"></select></label>
+              <div class="stack">
+                <label class="advanced-only"><?= e('Prompt planning') ?><select id="thinking"></select></label>
+                <label><?= e('Planning model') ?><select id="planner"></select></label>
                 <p class="hint" id="thinking-hint"><?= e('Rewrites the prompt before generating: with GPT-6 Sol for the GPT Image models, with Gemini 3.8 Flash for Nano Banana. Extra cost. If it refuses, the image is made with the prompt as written.') ?></p>
               </div>
               <p id="size-note" class="hint"></p>
@@ -613,6 +614,8 @@ from behind, looking at the sea') ?>"></textarea></label>
                 <label><?= e('Previews') ?><select id="edit-previews"><option value="0"><?= e('Off', ['ctx' => 'previews']) ?></option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
                 <label class="advanced-only"><?= e('Planning') ?><select id="edit-thinking"></select></label>
               </div>
+              <label><?= e('Planning model') ?><select id="edit-planner"></select></label>
+              <p class="hint" id="edit-planner-hint"></p>
               <label><?= e('Clean before sending') ?><select id="edit-clean"><option value="off"><?= e('No') ?></option><option value="leve"><?= e('Light') ?></option><option value="media"><?= e('Medium') ?></option><option value="forte"><?= e('Strong') ?></option></select></label>
               <p class="hint"><?= e('Removes specks and fine lines from the image, on your device, before sending it as a reference, so the edit does not copy those flaws. The prompt says the blur was intentional and asks for the focus back. The image in the gallery does not change. It applies to edits, Photoreal, Enhance and Upscale, and has no cost. With a painted area the image always goes as it is, so the rest of it comes back sharp. With No, the image goes as it is (better for cards and art with text). The choice is remembered for this user.') ?></p>
             </div>

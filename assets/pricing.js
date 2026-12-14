@@ -149,10 +149,12 @@ export function usageCost(model, usage) {
 
 /**
  * What the planning of an image cost: the planning of its prompt and, on the image that planned a varied batch, the
- * directions of the batch. Null when there was none or its tokens were not kept.
+ * directions of the batch. Null when there was none or its tokens were not kept. A text model chosen to plan (Claude,
+ * GPT or Gemini) keeps what each call cost, priced on the server with its provider's table.
  */
 export function planningCost(item) {
-  const costs = [item?.planning_usage, item?.variation_usage].filter(Boolean).map(usage => usageCost(usage.model || PLANNING_MODEL, usage));
+  const costs = [item?.planning_usage, item?.variation_usage].filter(Boolean)
+    .map(usage => Number.isFinite(usage.cost) ? usage.cost : usageCost(usage.model || PLANNING_MODEL, usage));
   return costs.length && costs.every(cost => cost !== null) ? costs.reduce((sum, cost) => sum + cost, 0) : null;
 }
 

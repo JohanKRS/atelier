@@ -159,17 +159,17 @@ await page.locator('#video-refs .video-sound select').selectOption('key');
 await page.locator('#video-refs .video-sound input[type=number]').fill('1');
 // The prompt helper rewrites the idea (here a stand-in for the model) and can be undone.
 let asked = null;
-await page.route('**/index.php?action=video-prompt', route => { asked = JSON.parse(route.request().postData()); route.fulfill({ contentType: 'application/json', body: JSON.stringify({ prompt: 'subject_definitions:\n<Picture 1> is a reference picture.\n\nsummary:\n[keyframe completion] The camera glides.\n\ndetailed_description:\n[Shot 1] The camera glides past <Picture 2>.', provider: 'gpt', model: 'gpt-6.2-sol', cost: 0.004 }) }); });
-// With one key there is nothing to choose; with more, GPT is picked here.
-const helpers = await page.locator('#video-improve-with option').count();
-assert.equal(await page.locator('#video-improve-with').isVisible(), helpers > 1, 'the helper is chosen only when there are several');
-if (helpers > 1) await page.locator('#video-improve-with').selectOption('gpt');
+await page.route('**/index.php?action=video-prompt', route => { asked = JSON.parse(route.request().postData()); route.fulfill({ contentType: 'application/json', body: JSON.stringify({ prompt: 'subject_definitions:\n<Picture 1> is a reference picture.\n\nsummary:\n[keyframe completion] The camera glides.\n\ndetailed_description:\n[Shot 1] The camera glides past <Picture 2>.', provider: 'gpt', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', cost: 0.004 }) }); });
+// The helper lists the text models of the account's keys, by provider; GPT-6.2 Sol is picked here.
+assert.ok(await page.locator('#video-improve-with').isVisible(), 'the text models of the keys are listed');
+assert.equal(await page.locator('#video-improve-with optgroup[label="GPT"] option[value="gpt-6.2-sol"]').count(), 1, 'by provider');
+await page.locator('#video-improve-with').selectOption('gpt-6.2-sol');
 await page.locator('#video-improve').click();
 await page.waitForFunction(() => document.querySelector('#video-prompt').value.startsWith('subject_definitions'));
-assert.equal(asked.provider, 'gpt');
+assert.equal(asked.model, 'gpt-6.2-sol');
 assert.deepEqual(asked.inputs.map(i => `${i.kind}:${i.role}:${i.at ?? ''}`), ['image:ref:', 'image:key:0', 'image:key:1.5', 'image:key:end', 'audio:key:1']);
 assert.ok(!('data' in asked.inputs[4]), 'the helper gets the name of a sound, not the sound');
-assert.match(await page.locator('#video-improve-note').innerText(), /gpt-6\.2-sol/);
+assert.match(await page.locator('#video-improve-note').innerText(), /GPT-6\.2 Sol/);
 await page.locator('#video-improve-undo').click();
 assert.equal(await page.locator('#video-prompt').inputValue(), 'A câmera passa por @1, @2 e @3');
 await page.locator('#video-improve').click();

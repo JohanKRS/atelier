@@ -482,18 +482,27 @@ export function createGpu(ctx) {
   $('#video-op').onchange = () => { $('#video-error').textContent = ''; fitLength(); changed(); };
   $$('[data-video-kind]').forEach(b => b.onclick = () => { $('#video-error').textContent = ''; form.kind = b.dataset.videoKind; changed(); });
 
-  // The prompt helper: a text model rewrites the idea in the form H3 was trained on (VideoPrompt.php).
-  function helpers() {
-    const k = ctx.keys();
-    return [k.claude && ['claude', 'Claude'], k.openai && ['gpt', 'GPT'], k.gemini && ['gemini', 'Gemini']].filter(Boolean);
-  }
+  // The prompt helper: a text model rewrites the idea in the form H3 was trained on (VideoPrompt.php). Any text model of
+  // the account's keys, by provider (ctx.textModels: [[provider, name, [[id, label]…]]…]), as the writer lists them.
+  const USUAL_HELPERS = { claude: 'claude-sonnet-5-5', gpt: 'gpt-6.2-sol', openai: 'gpt-6.2-sol', gemini: 'gemini-4-neon' };
+  const helpers = () => ctx.textModels?.() || [];
+  const helperName = id => { for (const [, , list] of helpers()) for (const [v, label] of list) if (v === id) return label; return id; };
   function renderImprove() {
-    const list = helpers(), select = $('#video-improve-with');
-    fill(select, list, ctx.prefs()?.video_helper);
-    select.hidden = list.length < 2;
+    const groups = helpers(), select = $('#video-improve-with'), ids = groups.flatMap(([, , list]) => list.map(([id]) => id));
+    const filled = JSON.stringify(groups);
+    if (select.dataset.filled !== filled) {
+      const previous = select.value;
+      select.replaceChildren(...groups.map(([, name, list]) => h('optgroup', { label: name }, ...list.map(([id, label]) => h('option', { value: id }, label)))));
+      select.dataset.filled = filled;
+      // The model used last time (older pages kept only its provider: that provider's usual one).
+      const saved = ctx.prefs()?.video_helper, wanted = [previous, saved, USUAL_HELPERS[saved]].find(v => v && ids.includes(v));
+      select.value = wanted || (ids.includes(USUAL_HELPERS.claude) ? USUAL_HELPERS.claude : ids[0] || '');
+    }
+    select.hidden = !ids.length;
+    select.title = t('The text model that rewrites the prompt');
     const button = $('#video-improve');
     button.disabled = form.improving;
-    button.title = list.length ? t('A text model rewrites the prompt the way H3 understands it best: the moments, the camera, the voices, the sound. It keeps your idea.') : t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.');
+    button.title = ids.length ? t('A text model rewrites the prompt the way H3 understands it best: the moments, the camera, the voices, the sound. It keeps your idea.') : t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.');
     $('#video-improve-undo').hidden = form.before === null || form.improving;
   }
   $('#video-improve').onclick = async () => {
@@ -503,15 +512,15 @@ export function createGpu(ctx) {
     if (!prompt) { error.textContent = t('Write your idea first: the helper improves it.'); $('#video-prompt').focus(); return; }
     const built = build();
     if (built.error) { error.textContent = built.error; return; }
-    const provider = $('#video-improve-with').value || helpers()[0][0];
+    const model = $('#video-improve-with').value || helpers()[0][2][0][0];
     form.improving = true; renderImprove();
-    out.textContent = t('Improving the prompt with {model}… up to a minute.', { model: helpers().find(([v]) => v === provider)?.[1] || provider });
+    out.textContent = t('Improving the prompt with {model}… up to a minute.', { model: helperName(model) });
     try {
-      const result = await api('video-prompt', { prompt, provider, options: built.options, inputs: built.inputs.map(({ data, ...rest }) => rest.kind === 'audio' ? rest : { ...rest, ...(data ? { data } : {}) }) });
+      const result = await api('video-prompt', { prompt, model, options: built.options, inputs: built.inputs.map(({ data, ...rest }) => rest.kind === 'audio' ? rest : { ...rest, ...(data ? { data } : {}) }) });
       form.before = $('#video-prompt').value;
       $('#video-prompt').value = result.prompt;
-      ctx.savePrefs?.({ video_helper: result.provider });
-      out.textContent = t('Rewritten by {model}{cost}. Read it and change what you want: it is in English, as H3 understands best.', { model: result.model, cost: result.cost > 0 ? ` (${formatUsd(result.cost)})` : '' });
+      ctx.savePrefs?.({ video_helper: result.model });
+      out.textContent = t('Rewritten by {model}{cost}. Read it and change what you want: it is in English, as H3 understands best.', { model: result.label || helperName(result.model), cost: result.cost > 0 ? ` (${formatUsd(result.cost)})` : '' });
     } catch (err) { out.textContent = ''; error.textContent = err.message; }
     finally { form.improving = false; renderImprove(); }
   };

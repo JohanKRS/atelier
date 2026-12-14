@@ -20,6 +20,7 @@ require_once __DIR__.'/Gemini.php';
 require_once __DIR__.'/GeminiImages.php';
 require_once __DIR__.'/GpuImages.php';
 require_once __DIR__.'/Catalog.php';
+require_once __DIR__.'/Planner.php';
 require_once __DIR__.'/Presets.php';
 require_once __DIR__.'/Clean.php';
 require_once __DIR__.'/Picture.php';

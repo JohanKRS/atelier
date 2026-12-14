@@ -51,6 +51,9 @@ final class GeminiImages implements ImageClient
     /** @param ?\Closure $transport same signature as Stream::post, for tests */
     public function __construct(private string $key, private int $timeout = 600, private ?\Closure $transport = null) { $this->paid = new \ArrayObject(); }
 
+    /** The text model the person chose to plan with (Planner), instead of PLANNER. */
+    private ?Planner $planner = null;
+    public function withPlanner(?Planner $planner): ImageClient { $copy = clone $this; $copy->planner = $planner; return $copy; }
     public function withMonitor(\Closure $monitor): ImageClient { $copy = clone $this; $copy->monitor = $monitor; return $copy; }
     /** Gemini doesn't stream previews of a picture. */
     public function withPreview(\Closure $preview): ImageClient { return $this; }
@@ -320,10 +323,10 @@ final class GeminiImages implements ImageClient
     }
 
     /** A planning call's usage in the shape the app keeps for OpenAI's (thinking counted with the output), Google's numbers apart. */
-    public static function textUsage(array $usage): array
+    public static function textUsage(array $usage, string $model = self::PLANNER): array
     {
         $t = Gemini::tokens($usage);
-        return ['model'=>self::PLANNER, 'input_tokens'=>$t['input'] + $t['read'], 'output_tokens'=>$t['output'] + $t['thinking'], 'total_tokens'=>$t['input'] + $t['read'] + $t['output'] + $t['thinking'],
+        return ['model'=>$model, 'input_tokens'=>$t['input'] + $t['read'], 'output_tokens'=>$t['output'] + $t['thinking'], 'total_tokens'=>$t['input'] + $t['read'] + $t['output'] + $t['thinking'],
             'input_tokens_details'=>['cached_tokens'=>$t['read']], 'output_tokens_details'=>['reasoning_tokens'=>$t['thinking']], 'gemini'=>array_filter($usage, fn($v) => is_int($v) || is_array($v))];
     }
 
@@ -353,6 +356,11 @@ final class GeminiImages implements ImageClient
     /** @return array{0:?array,1:?string,2:?string} the usage, the planned prompt, and why there is none */
     private function planPrompt(string $prompt, array $references, string $effort, bool $cleaned): array
     {
+        if ($this->planner !== null) {
+            [$planned, $skipped, $paid] = $this->planner->planPrompt($prompt, $references, $effort, $cleaned && $references ? OpenAI::CLEANED_PLANNING : '', fn(): bool => $this->signal(null));
+            $this->paid[] = $paid;
+            return [$paid['usage'], $planned, $skipped];
+        }
         $content = array_merge([['type'=>'text', 'text'=>$cleaned && $references ? $prompt."\n\n".OpenAI::CLEANED_PLANNING : $prompt]], self::planningImages($references));
         [$text, $usage, $state] = $this->plan(OpenAI::PLAN_INSTRUCTIONS, $content, $effort, 'planning', $effort);
         if ($state !== 'completed' && $state !== 'requires_action') return [$usage, null, 'incomplete'];
@@ -363,6 +371,7 @@ final class GeminiImages implements ImageClient
     public function planVariations(string $prompt, array $references, int $count, bool $edit): array
     {
         $this->step('varying');
+        if ($this->planner !== null) return OpenAI::chosenVariations($this->planner, $this->paid, OpenAI::resolveMentions($prompt, count($references), $edit), $references, $count, $edit, fn(): bool => $this->signal(null));
         $content = array_merge([['type'=>'text', 'text'=>"Request:\n".OpenAI::resolveMentions($prompt, count($references), $edit)]], self::planningImages($references));
         $instructions = OpenAI::variationInstructions($count, $edit, (bool)$references)
             .' Answer with only a JSON object, with no other text and no code fence: {"variations": ["…", "…"]}.';

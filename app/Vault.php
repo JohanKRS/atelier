@@ -1965,9 +1965,10 @@ final class Vault
      * The balance settings and the tokens paid for since the balance was entered: one entry per model in the shape of
      * the API's usage, the planning model apart (planning: true). The browser prices them (assets/pricing.js) and adds
      * the top-ups. "planning" holds the tokens of the latest planning calls by effort ("variation" for the directions
-     * of a varied batch), whatever the balance, for the estimate shown before a request is sent. "accounts" holds the
+     * of a varied batch), whatever the balance, for the estimate shown before a request is sent; "planners" the same for
+     * the text models the person chose to plan with, by model, in dollars (calls and cost). "accounts" holds the
      * same for Claude and Gemini, whose spending is priced here: one entry per model and kind of call, with its cost.
-     * @return array{billing:?array,spent:list<array>,planning:array<string,array>,accounts:array<string,array{billing:?array,spent:list<array>}>}
+     * @return array{billing:?array,spent:list<array>,planning:array<string,array>,planners:object,accounts:array<string,array{billing:?array,spent:list<array>}>}
      */
     public function balance(string $key): array
     {
@@ -2008,11 +2009,19 @@ final class Vault
             $spent[$slot]['input_tokens_details']['image_tokens'] += $image;
             $spent[$slot]['input_tokens_details']['cached_tokens'] += $cached;
         }
-        $planning = [];
+        $planning = []; $planners = [];
         foreach ($this->spendWhere($key, '1=1 ORDER BY created DESC LIMIT 300', []) as $e) {
-            if (!in_array($e['kind'], ['planning', 'variation'], true) || !$counted($e) || str_starts_with($e['model'], 'gemini')) continue;
+            if (!in_array($e['kind'], ['planning', 'variation'], true)) continue;
             $slot = $e['kind'] === 'variation' ? 'variation' : (string)($e['effort'] ?? '');
             if ($slot === '') continue;
+            // A text model the person chose to plan with (Planner) keeps what each call cost: averaged by model.
+            if (isset($e['cost'])) {
+                $planners[$e['model']][$slot] ??= ['calls'=>0, 'cost'=>0.0];
+                $planners[$e['model']][$slot]['calls']++;
+                $planners[$e['model']][$slot]['cost'] += (float)$e['cost'];
+                continue;
+            }
+            if (!$counted($e) || str_starts_with($e['model'], 'gemini')) continue;
             [$text, $image, $cached, $output] = $tokens($e['usage']);
             $planning[$slot] ??= ['model'=>$e['model'], 'calls'=>0, 'input_tokens'=>0, 'cached_tokens'=>0, 'output_tokens'=>0];
             $planning[$slot]['calls']++;
@@ -2022,7 +2031,7 @@ final class Vault
         }
         foreach ($accounts as &$a) $a['spent'] = array_values($a['spent']);
         unset($a);
-        return ['billing'=>$billing, 'spent'=>array_values($spent), 'planning'=>$planning, 'accounts'=>$accounts];
+        return ['billing'=>$billing, 'spent'=>array_values($spent), 'planning'=>$planning, 'planners'=>(object)$planners, 'accounts'=>$accounts];
     }
 
     /**

@@ -36,6 +36,9 @@ trait McpStudio
             'title'=>['type'=>'string','maxLength'=>200,'description'=>'Short title saved with the image.'],
             'imageId'=>['type'=>'string','pattern'=>'^[a-f0-9]{32}$','description'=>'Image id from this library.'],
             'planning'=>['type'=>'string','enum'=>['off','none','low','medium','high','xhigh','max'],'description'=>'Default off: the prompt goes to the image model as written. Otherwise a planning model first turns it into a detailed prompt, thinking this much (none: without thinking), as the app\'s "Planning" setting does; it costs a little more and takes longer.'],
+            'planner'=>['type'=>'string','enum'=>array_merge(['auto'], self::textModels()),'description'=>'The text model that plans (with planning, and the directions of a varied batch), as the app\'s "Planning model": '
+                .'one of the text models of the account\'s keys (claude-* needs the Claude key, gpt-* the OpenAI key, gemini-* the Gemini key), paid to its provider. '
+                .'Default auto: GPT-6 Sol for GPT Image, Gemini 3.8 Flash for Nano Banana, MiniMax\'s expander (free) on the GPU model.'],
             'complexity'=>['type'=>'string','enum'=>['auto','low','medium','high'],'description'=>'GPT Image 2.6 only: how much detail and how many elements the picture may hold. Default high.'],
             'loras'=>['type'=>'array','maxItems'=>4,'items'=>['type'=>'object','properties'=>[
                     'lora_id'=>['type'=>'string','pattern'=>'^[a-f0-9]{16}$'],'strength'=>['type'=>'number','minimum'=>-2,'maximum'=>2,'description'=>'Default: the strength saved with it.']],'required'=>['lora_id']],
@@ -45,6 +48,14 @@ trait McpStudio
             'cleanFirst'=>['type'=>'string','enum'=>['off','leve','media','forte'],'description'=>'Limpar antes de enviar: clean the image of dots and fine lines, as clean_image does, right before it is sent (leve light, media medium, forte strong). '
                 .'The image in the library stays as it is, and the model is told that the softness is on purpose and to bring the focus back. Only for the image APIs (for the GPU model, clean_image first) and not with an area. Default off.'],
         ];
+    }
+
+    /** The ids of the text models that can plan and adapt prompts (Planner): the writer models the app and the keys list. */
+    private static function textModels(): array
+    {
+        $out = [];
+        foreach (Planner::PROVIDERS as $p) foreach (array_keys(Catalog::writers($p)) as $id) $out[] = (string)$id;
+        return $out;
     }
 
     /** @return list<array> the tools of this trait, after the image tools and before the stories' */
@@ -199,7 +210,8 @@ trait McpStudio
             ['name'=>'improve_video_prompt','title'=>'Improve video prompt','annotations'=>['readOnlyHint'=>true,'destructiveHint'=>false,'idempotentHint'=>false,'openWorldHint'=>true],
                 'description'=>'The video window\'s prompt helper: Claude, GPT or Gemini (with the account\'s key; a few cents) rewrites an idea into a prompt written for MiniMax H3, knowing the inputs. Returns the prompt, to pass to generate_video with the same inputs.',
                 'inputSchema'=>['type'=>'object','properties'=>['prompt'=>['type'=>'string','maxLength'=>8000,'description'=>'The idea.'],
-                    'provider'=>['type'=>'string','enum'=>['claude','gpt','gemini'],'description'=>'Default: the first with a key, in that order.']] + $videoInputs,'required'=>['prompt']]],
+                    'model'=>['type'=>'string','enum'=>self::textModels(),'description'=>'The text model that rewrites it, from the account\'s keys. Takes the place of provider.'],
+                    'provider'=>['type'=>'string','enum'=>['claude','gpt','gemini'],'description'=>'Without model: the provider, which answers with its usual model (Claude Sonnet 5.5, GPT-6.2 Sol, Gemini 4 Neon). Default: the first with a key, in that order.']] + $videoInputs,'required'=>['prompt']]],
             ['name'=>'get_video','title'=>'Get video','annotations'=>$read,
                 'description'=>'A library video: length, size, how it was made, a still of it and a download link for the file (valid for 24 hours).',
                 'inputSchema'=>['type'=>'object','properties'=>['video_id'=>['type'=>'string','pattern'=>'^[a-f0-9]{32}$']],'required'=>['video_id']]],
@@ -831,6 +843,7 @@ trait McpStudio
         if (function_exists('set_time_limit')) @set_time_limit(150);
         $input = ['prompt'=>self::text($args, 'prompt', 8000, true),'options'=>$options,'inputs'=>$inputs];
         if (isset($args['provider'])) $input['provider'] = $args['provider'];
+        if (isset($args['model'])) $input['model'] = $args['model'];
         $out = (new VideoPrompt($this->vault))->improve($input, $this->key);
         return self::answer(['prompt'=>$out['prompt'],'by'=>$out['model'],'cost_usd'=>round((float)$out['cost'], 4),'note'=>'Pass this prompt to generate_video with the same inputs and options.']);
     }
