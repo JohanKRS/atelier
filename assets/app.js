@@ -138,7 +138,9 @@ const PRESETS = [
   { id: 'high', label: t('High'), quality: 'high', complexity: 'high', thinking: 'medium' },
   { id: 'max', label: t('Maximum'), quality: 'max', complexity: 'high', thinking: 'high' },
 ];
-const PLANNING_SKIPPED = { refused: t('refused by GPT-6 Sol, made with the prompt as written'), incomplete: t('not finished, made with the prompt as written'), failed: t('failed, made with the prompt as written') };
+/** Why a planned request was made with the prompt as written, said of the model that planned it. */
+const planningSkipped = (why, model) => ({ refused: t('refused by {model}, made with the prompt as written', { model }), incomplete: t('not finished, made with the prompt as written'),
+  failed: t('failed, made with the prompt as written') })[why] || '';
 const OPERATION = { generate: 'Original', import: t('Imported'), edit: t('Edit'), expand: t('Expansion'), upscale: t('Upscale'), clean: t('Cleanup'), crop: t('Crop'), frame: t('Video frame'), video: t('Video'), view: t('3D view'), '3d': t('3D model') };
 const EXPAND_PROMPT = 'Expand the image by filling only the transparent areas outside the original image. Preserve the elements, framing, details and colors of the original region. Continue the scene, lighting, perspective and textures naturally, with no borders, seams or repeated objects.';
 // A marked area sent with nothing written: the area is made again as a correct version of itself. Names no kind of image.
@@ -286,6 +288,8 @@ const gpuUi = createGpu({ api, h, icon, toast, confirmAction, trackJob: job => {
   pickImages: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false }),
   pickVideos: (list, max, done, title) => openPicker({ textarea: '#video-prompt', list: () => list, offset: 0, max, base: () => null, render: done, title, mentions: false, kind: 'video' }),
   keys: () => ({ claude: !!state.has_claude_key, openai: !!state.has_key, gemini: !!state.has_gemini_key }), formatUsd,
+  // The text models of the keys, by provider, for the helper that improves a video's prompt.
+  textModels: () => plannerGroups(),
   activeJobs: () => [...state.jobs.values()].filter(j => ACTIVE.has(j.status)), prefs: () => state.prefs, savePrefs, changed: () => { scheduleRender(); if (state.unlocked) { updateGpuFormatNote(); audioUi.changed(); model3dUi.changed(); } },
   // The account's LoRAs changed (Settings › GPU): the pickers of the composer and the edit panel follow.
   lorasChanged: () => { if (state.unlocked) renderLoraFields(); } });
@@ -375,6 +379,7 @@ async function init() {
     Object.assign(state, { initialized: data.initialized, unlocked: false, has_key: data.has_key, has_claude_key: Boolean(data.has_claude_key), has_gemini_key: Boolean(data.has_gemini_key), models: data.models, sizes: data.sizes, user: data.user, mcpUrl: data.mcp_url || '',
       maxParallel: data.max_parallel || 4, sessionMinutes: data.session_minutes || 60, staleAfter: data.stale_after || 180, maxVideoBytes: data.max_video_bytes || 0 });
     setAliases(data.models); state.modelsFetched = data.models_fetched || 0; state.modelsFresh = data.models_fresh || 1800;
+    state.writers = data.writers || null;
     buildOptionLists(); stories.setWriters(data.writers || null); stories.setReaderPrefs(data.reader || null); stories.setStoryPrefs(data.story_prefs || null);
     $('#gate-title').textContent = data.initialized ? t('Sign in') : t('Initial setup');
     $('#gate-description').hidden = data.initialized;
@@ -580,12 +585,47 @@ function syncProviderFields(model, { background = null, previews = null, moderat
   if (off && background?.value === 'transparent') background.value = 'auto';
   for (const el of [previews, moderation]) if (el) { el.disabled = off; el.title = gemini ? t('Nano Banana does not have this option') : gpu ? t('{model} does not have this option', { model: model.label }) : ''; }
 }
-/** Prompt planning: the effort of GPT-6 Sol or Gemini, or for a model on the GPU MiniMax's expander, on or off. */
+/**
+ * Prompt planning: the effort of the planning model, or for a model on the GPU planned by MiniMax's expander, on or off.
+ * A text model chosen to plan (planner) reasons at the effort chosen, the GPU's pictures too.
+ */
 const GPU_THINKING = [['off', t('Off')], ['medium', t('MiniMax\'s expander')]];
-function syncThinking(select, model) {
-  const gpu = isGpu(model), previous = select.value;
+function syncThinking(select, model, planner = '') {
+  const gpu = isGpu(model) && !planner, previous = select.value;
   if ((select.dataset.gpu === 'true') !== gpu) { fillSelect(select, gpu ? GPU_THINKING : THINKING, previous); select.dataset.gpu = String(gpu); }
   if (gpu && previous !== 'off') select.value = 'medium';
+}
+
+// ---------------------------------------------------------------------------
+// The text model that plans and adapts prompts (Planner on the server): by default the image model's own (GPT-6 Sol for
+// GPT Image, Gemini 3.8 Flash for Nano Banana, MiniMax's expander on the GPU), or any text model of the account's keys,
+// as the writer of the stories lists them (state.writers). It also plans the directions of a varied batch.
+// ---------------------------------------------------------------------------
+const PLANNER_PROVIDERS = [['claude', 'Claude', 'has_claude_key'], ['openai', 'GPT', 'has_key'], ['gemini', 'Gemini', 'has_gemini_key']];
+/** The text models the keys can plan with, by provider: [[provider, name, [[id, label]…]]…]. */
+function plannerGroups() {
+  const w = state.writers || {};
+  return PLANNER_PROVIDERS.filter(([p, , has]) => state[has] && w[p] && Object.keys(w[p]).length).map(([p, name]) => [p, name, Object.entries(w[p])]);
+}
+/** A text model's name, also when its key is gone. */
+function plannerName(id) {
+  const w = state.writers || {};
+  for (const [p] of PLANNER_PROVIDERS) if (w[p]?.[id]) return w[p][id];
+  return id;
+}
+/** Who plans an image model's prompts when no text model was chosen. */
+function ownPlanner(model) {
+  const provider = state.models[model]?.provider;
+  return provider === 'gpu' ? t('MiniMax\'s expander') : provider === 'gemini' ? 'Gemini 3.8 Flash' : 'GPT-6 Sol';
+}
+/** Who plans a request: the text model chosen, or the image model's own. */
+const plannerOf = o => o.planner ? plannerName(o.planner) : ownPlanner(o.model);
+/** The list of a planning model field: the image model's own first, then the text models of the keys, by provider. */
+function fillPlanner(select, model, value) {
+  const groups = plannerGroups();
+  select.replaceChildren(h('option', { value: '' }, t('Automatic: {model}', { model: ownPlanner(model) })),
+    ...groups.map(([, name, list]) => h('optgroup', { label: name }, ...list.map(([id, label]) => h('option', { value: id }, label)))));
+  select.value = groups.some(([, , list]) => list.some(([id]) => id === value)) ? value : '';
 }
 function modelEntries(filter = () => true) { return Object.entries(state.models).filter(([, m]) => filter(m)).map(([id, m]) => [id, m.label]); }
 function syncModelFields(modelSelect, qualitySelect, complexitySelect, fallbackQuality = 'high') {
@@ -613,7 +653,9 @@ function applyModels(data) {
     fillSelect(el, modelEntries(), state.models[saved] ? saved : state.models[current] ? current : DEFAULT_OPTIONS.model);
   }
   stories.setWriters(data.writers || null);
-  if (state.unlocked) { updateComposerModel(); updateComposerCost(); }
+  // The planning models follow the keys: a text model whose key is gone leaves the list (and the image model's own plans).
+  state.writers = data.writers || state.writers;
+  if (state.unlocked) { updateComposerModel(); updateComposerCost(); fillPlanner($('#edit-planner'), $('#edit-model').value, $('#edit-planner').value || editPrefs().planner || ''); }
 }
 function buildOptionLists() {
   fillSelect($('#model'), modelEntries(), DEFAULT_OPTIONS.model);
@@ -657,18 +699,18 @@ function buildOptionLists() {
 // planning one by one. Both edit the same fields: a level just fills them in, so switching modes never loses a choice,
 // and fields that match no level show as a custom setting.
 const QUALITY_PANELS = {
-  composer: { model: '#model', quality: '#quality', complexity: '#complexity', thinking: '#thinking', presets: '#presets', summary: '#preset-summary', apply: () => { updateGenerateLabel(); persistComposer(); } },
-  edit: { model: '#edit-model', quality: '#edit-quality', complexity: '#edit-complexity', thinking: '#edit-thinking', presets: '#edit-presets', summary: '#edit-preset-summary', apply: () => persistEdit() },
+  composer: { model: '#model', quality: '#quality', complexity: '#complexity', thinking: '#thinking', planner: '#planner', presets: '#presets', summary: '#preset-summary', apply: () => { updateGenerateLabel(); persistComposer(); } },
+  edit: { model: '#edit-model', quality: '#edit-quality', complexity: '#edit-complexity', thinking: '#edit-thinking', planner: '#edit-planner', presets: '#edit-presets', summary: '#edit-preset-summary', apply: () => persistEdit() },
 };
-function presetValues(preset, model) {
-  const thinking = isGpu(model) && preset.thinking !== 'off' ? 'medium' : preset.thinking;
+function presetValues(preset, model, planner = '') {
+  const thinking = isGpu(model) && !planner && preset.thinking !== 'off' ? 'medium' : preset.thinking;
   return { quality: qualities(model).some(([v]) => v === preset.quality) ? preset.quality : 'high', complexity: preset.complexity, thinking };
 }
 /** The level these options correspond to, or null when they were set by hand. */
 function presetOf(o) {
   const complexity = state.models[o.model]?.complexity;
   return PRESETS.find(preset => {
-    const v = presetValues(preset, o.model);
+    const v = presetValues(preset, o.model, o.planner);
     return v.quality === o.quality && v.thinking === o.thinking && (!complexity || v.complexity === o.complexity);
   }) || null;
 }
@@ -677,25 +719,26 @@ function describeOptions(o) {
   const name = (list, value) => (list.find(([v]) => v === value)?.[1] || value).toLowerCase();
   const parts = [model?.label || o.model, t('{level} quality', { level: name([...QUALITY, ...QUALITY_EXTENDED], o.quality) })];
   if (model?.complexity) parts.push(t('{level} complexity', { level: name(COMPLEXITY, o.complexity) }));
-  parts.push(o.thinking === 'off' ? t('no prompt planning') : model?.provider === 'gpu' ? t('prompt planned by MiniMax\'s expander') : o.thinking === 'none' ? t('prompt planning without reasoning') : t('prompt planning with {effort} effort', { effort: name(THINKING, o.thinking) }));
+  parts.push(o.thinking === 'off' ? t('no prompt planning') : model?.provider === 'gpu' && !o.planner ? t('prompt planned by MiniMax\'s expander')
+    : o.thinking === 'none' ? t('prompt planned by {model} without reasoning', { model: plannerOf(o) }) : t('prompt planned by {model} with {effort} effort', { model: plannerOf(o), effort: name(THINKING, o.thinking) }));
   return parts.join(', ') + '.';
 }
 function panelValues(panel) {
   const p = QUALITY_PANELS[panel];
-  return { model: $(p.model).value, quality: $(p.quality).value, complexity: $(p.complexity).value, thinking: $(p.thinking).value };
+  return { model: $(p.model).value, quality: $(p.quality).value, complexity: $(p.complexity).value, thinking: $(p.thinking).value, planner: $(p.planner).value };
 }
 function renderPresets(panel) {
   const p = QUALITY_PANELS[panel], o = panelValues(panel), current = presetOf(o);
   for (const button of $$('.preset', $(p.presets))) {
     const preset = PRESETS.find(x => x.id === button.dataset.preset);
     button.setAttribute('aria-pressed', String(preset === current));
-    button.title = describeOptions({ model: o.model, ...presetValues(preset, o.model) });
+    button.title = describeOptions({ model: o.model, planner: o.planner, ...presetValues(preset, o.model, o.planner) });
   }
   $(p.summary).textContent = (current ? '' : t('Custom in advanced mode: ')) + describeOptions(o);
 }
 function choosePreset(panel, preset) {
-  const p = QUALITY_PANELS[panel], v = presetValues(preset, $(p.model).value);
-  $(p.quality).value = v.quality; $(p.complexity).value = v.complexity; syncThinking($(p.thinking), $(p.model).value); $(p.thinking).value = v.thinking;
+  const p = QUALITY_PANELS[panel], v = presetValues(preset, $(p.model).value, $(p.planner).value);
+  $(p.quality).value = v.quality; $(p.complexity).value = v.complexity; syncThinking($(p.thinking), $(p.model).value, $(p.planner).value); $(p.thinking).value = v.thinking;
   p.apply();
 }
 function setOptionsMode(mode, { save = true } = {}) {
@@ -713,7 +756,7 @@ function migratePrefs() {
     const saved = state.prefs[name]; if (!saved) continue;
     const o = { ...DEFAULT_OPTIONS, ...(state.prefs.composer || {}), ...(name === 'edit' ? saved : {}) };
     if (!state.models[o.model]) o.model = DEFAULT_OPTIONS.model;
-    if (!presetOf(o)) patch[name] = { ...saved, ...presetValues(high, o.model) };
+    if (!presetOf(o)) patch[name] = { ...saved, ...presetValues(high, o.model, o.planner) };
   }
   savePrefs(patch);
 }
@@ -730,10 +773,9 @@ function updateComposerModel() {
   const model = state.models[$('#model').value]; if (!model) return;
   syncModelFields($('#model'), $('#quality'), $('#complexity'));
   syncProviderFields(model, { background: $('#background'), previews: $('#previews'), moderation: $('#moderation') });
-  syncThinking($('#thinking'), $('#model').value);
-  $('#thinking-hint').textContent = model.provider === 'gpu'
-    ? t('MiniMax\'s prompt expander (from ComfyUI\'s official templates) rewrites the prompt on the GPU before the picture, and chooses its shape when the size is Auto. No cost; it downloads 7 GB more the first time in a session. If it fails, the picture is made with the prompt as written.')
-    : t('Rewrites the prompt before generating: with GPT-6 Sol for the GPT Image models, with Gemini 3.8 Flash for Nano Banana. Extra cost. If it refuses, the image is made with the prompt as written.');
+  fillPlanner($('#planner'), $('#model').value, $('#planner').value || state.prefs.composer?.planner || '');
+  syncThinking($('#thinking'), $('#model').value, $('#planner').value);
+  $('#thinking-hint').textContent = plannerHint(model, $('#planner').value);
   renderLoraFields();
   const fixed = ['1:1', '2:3', '3:2', 'auto'];
   $$('.ratio').forEach(b => { b.disabled = !model.flex && !fixed.includes(b.dataset.ratio); });
@@ -746,6 +788,15 @@ function updateComposerModel() {
     ? t('Custom: multiples of 16, aspect ratio up to 3:1 and up to 3,840 px per side. Above 2560 × 1440 the result is experimental.')
     : t('This model only accepts 1:1, 2:3, 3:2 and automatic.');
   updateGpuFormatNote();
+}
+/** What the planning of a panel does, with the model chosen to plan it. */
+function plannerHint(model, planner) {
+  if (planner) return model?.provider === 'gpu'
+    ? t('{model} rewrites the prompt here, before the picture waits for the GPU, in place of MiniMax\'s expander: it chooses the shape when the size is Auto, and plans the directions of a varied batch. Paid with its key. If it refuses or fails, MiniMax\'s expander plans on the GPU.', { model: plannerName(planner) })
+    : t('{model} rewrites the prompt before generating and plans the directions of a varied batch. Paid with its key. If it refuses, the image is made with the prompt as written.', { model: plannerName(planner) });
+  return model?.provider === 'gpu'
+    ? t('MiniMax\'s prompt expander (from ComfyUI\'s official templates) rewrites the prompt on the GPU before the picture, and chooses its shape when the size is Auto. No cost; it downloads 7 GB more the first time in a session. If it fails, the picture is made with the prompt as written.')
+    : t('Rewrites the prompt before generating: with GPT-6 Sol for the GPT Image models, with Gemini 3.8 Flash for Nano Banana. Extra cost. If it refuses, the image is made with the prompt as written.');
 }
 function updateFormatFields() {
   const format = $('#format').value;
@@ -833,27 +884,41 @@ const balance = { info: null };
 const refSize = ref => ref.width ? [ref.width, ref.height] : UNKNOWN_IMAGE;
 /** The planning calls of a request: one per image at the effort chosen, and one for the directions of a varied batch. */
 const planningCalls = (o, varied) => [...(o.thinking !== 'off' ? [o.thinking] : []), ...(varied ? ['variation'] : [])];
+/**
+ * What one planning call costs on average, from the account's latest requests: of the text model chosen to plan, or of
+ * GPT-6 Sol (Nano Banana's Gemini 3.8 Flash is only mentioned). Null without enough to go by.
+ */
+function planningEach(spec, call) {
+  if (spec.planner) { const s = balance.info?.planners?.[spec.planner]?.[call]; return s && s.calls >= 3 ? s.cost / s.calls : null; }
+  return isGemini(spec.model) ? null : planningAverage(balance.info?.planning, call);
+}
 function showCost(selector, spec) {
   const el = $(selector);
   if (spec && isGpu(spec.model)) {
     el.hidden = false;
-    el.textContent = t('No API cost: made on your GPU (Colab).');
-    el.title = t('The GPU\'s time is paid to whoever rents it, such as Colab\'s compute units, while the notebook is on. Varied batches plan their directions with the OpenAI or Gemini key.');
+    // A text model chosen to plan plans once for the whole batch, here, paid with its key.
+    const calls = spec.planner ? spec.planning || [] : [], costs = calls.map(call => planningEach(spec, call));
+    const planned = calls.length && costs.every(cost => cost !== null) ? costs.reduce((sum, cost) => sum + cost, 0) : null;
+    el.textContent = !calls.length ? t('No API cost: made on your GPU (Colab).')
+      : planned !== null ? t('No API cost for the pictures (made on your GPU); planning with {model} ≈ {cost}.', { model: plannerName(spec.planner), cost: formatUsd(planned) })
+      : t('No API cost for the pictures (made on your GPU); planning with {model} is paid with its key.', { model: plannerName(spec.planner) });
+    el.title = spec.planner ? t('The GPU\'s time is paid to whoever rents it, such as Colab\'s compute units, while the notebook is on. {model} plans the prompt and the directions of a varied batch once, before the pictures wait for the GPU.', { model: plannerName(spec.planner) })
+      : t('The GPU\'s time is paid to whoever rents it, such as Colab\'s compute units, while the notebook is on. Varied batches plan their directions with the OpenAI or Gemini key.');
     return;
   }
   const result = spec && estimate(spec);
   el.hidden = !result; if (!result) return;
   const n = spec.n || 1, calls = spec.planning || [];
-  // The averages are of GPT-6 Sol's planning: Nano Banana's (Gemini 3.8 Flash) is only mentioned.
   const gemini = isGemini(spec.model);
-  const costs = calls.map(call => { const each = gemini ? null : planningAverage(balance.info?.planning, call); return each === null ? null : each * (call === 'variation' ? 1 : n); });
+  const costs = calls.map(call => { const each = planningEach(spec, call); return each === null ? null : each * (call === 'variation' ? 1 : n); });
   const planned = calls.length && costs.every(cost => cost !== null) ? costs.reduce((sum, cost) => sum + cost, 0) : null;
   const total = formatUsd(result.total + (planned || 0)), images = n > 1 ? ' ' + t('({n} images)', { n }) : '';
   el.textContent = planned !== null ? t('Estimated cost: ≈ {total}{images}, with planning (≈ {planning})', { total, images, planning: formatUsd(planned) })
     : calls.length ? t('Estimated cost: ≈ {total}{images} + planning', { total, images }) : t('Estimated cost: ≈ {total}{images}', { total, images });
   el.title = [gemini ? t('Calculated with Google\'s prices from {date} and the typical token use for this model, quality and size.', { date: GEMINI_PRICING_CHECKED })
     : t('Calculated with OpenAI\'s prices from {date} and the typical token use for this model, quality and size.', { date: PRICING_CHECKED }),
-  gemini ? t('Paid with the Gemini key, outside the OpenAI balance.') : '', t('References and the edited image count as input.'),
+  gemini ? t('Paid with the Gemini key, outside the OpenAI balance.') : '', spec.planner && calls.length ? t('The planning is made by {model}, paid with its key.', { model: plannerName(spec.planner) }) : '',
+  t('References and the edited image count as input.'),
   planned !== null ? t('Planning is counted at the average of your latest requests.') : '', t('The real cost of each image appears in its details.')].filter(Boolean).join(' ');
 }
 function updateComposerCost() {
@@ -861,7 +926,7 @@ function updateComposerCost() {
   // The balance at the top is the one of the model chosen.
   if (!WRITING[state.section]) renderBalanceChips();
   const o = composerOptions();
-  showCost('#generate-cost', { model: o.model, quality: o.quality, size: o.size, n: o.n, previews: o.previews, planning: planningCalls(o, varyForms.composer.mode === 'auto' && o.n > 1),
+  showCost('#generate-cost', { model: o.model, quality: o.quality, size: o.size, n: o.n, previews: o.previews, planner: o.planner, planning: planningCalls(o, varyForms.composer.mode === 'auto' && o.n > 1),
     inputs: state.refs.map(refSize), promptLength: $('#prompt').value.length });
 }
 function composerSize() {
@@ -872,7 +937,7 @@ function composerOptions() {
   const model = $('#model').value;
   return { model, size: composerSize(), quality: $('#quality').value, complexity: $('#complexity').value, format: $('#format').value,
     background: $('#background').value, compression: Number($('#compression').value), n: Number($('#quantity').value), moderation: $('#moderation').value,
-    thinking: $('#thinking').value, previews: Number($('#previews').value), vary: varyForms.composer.mode !== 'same',
+    thinking: $('#thinking').value, previews: Number($('#previews').value), vary: varyForms.composer.mode !== 'same', planner: $('#planner').value,
     ...(isGpu(model) ? { loras: chosenLoras('composer') } : {}) };
 }
 // LoRAs (gpu.js): for a model on the account's GPU, the composer and the edit panel each keep the ones chosen, with
@@ -900,7 +965,8 @@ function applyOptions(options) {
   updateComposerModel();
   const set = (selector, value) => { const el = $(selector); if ([...el.options].some(opt => opt.value === String(value))) el.value = String(value); };
   set('#quality', o.quality); set('#complexity', o.complexity); set('#format', o.format); set('#background', o.background);
-  set('#quantity', o.n); set('#moderation', o.moderation); syncThinking($('#thinking'), $('#model').value); set('#thinking', o.thinking); set('#previews', o.previews);
+  fillPlanner($('#planner'), $('#model').value, o.planner || '');
+  set('#quantity', o.n); set('#moderation', o.moderation); syncThinking($('#thinking'), $('#model').value, $('#planner').value); set('#thinking', o.thinking); set('#previews', o.previews);
   loraChoice.composer = loraCopy(o.loras);
   $('#compression').value = o.compression; $('#compression-value').textContent = o.compression;
   varyForms.composer.mode = o.vary === false ? 'same' : 'auto';
@@ -920,6 +986,11 @@ function applyComposerPrefs() {
   applyOptions(saved ? { ...saved, size: saved.ratio === 'custom' ? `${saved.width}x${saved.height}` : saved.ratio === 'auto' ? 'auto' : state.sizes[saved.ratio] || saved.size } : DEFAULT_OPTIONS);
 }
 $('#model').onchange = () => { updateComposerModel(); persistComposer(); };
+$('#planner').onchange = () => {
+  syncThinking($('#thinking'), $('#model').value, $('#planner').value);
+  $('#thinking-hint').textContent = plannerHint(state.models[$('#model').value], $('#planner').value);
+  updateGenerateLabel(); persistComposer();
+};
 $('#format').onchange = () => { updateFormatFields(); persistComposer(); };
 $('#background').onchange = () => { if ($('#background').value === 'transparent' && $('#format').value === 'jpeg') { $('#format').value = 'png'; updateFormatFields(); } persistComposer(); };
 $('#compression').oninput = () => { $('#compression-value').textContent = $('#compression').value; };
@@ -2142,7 +2213,8 @@ function renderJobDetails() {
   if (model?.complexity && o.complexity) rows.push([t('Complexity'), COMPLEXITY.find(([v]) => v === o.complexity)?.[1] || o.complexity]);
   rows.push([t('Size'), o.size === 'auto' || !o.size ? t('Automatic', { ctx: 'size' }) : String(o.size).replace('x', ' × ')]);
   if (o.format) rows.push([t('Format'), String(o.format).toUpperCase()]);
-  if (o.thinking && o.thinking !== 'off' && !fixed) rows.push([t('Prompt planning'), job.runner === 'gpu' ? t('MiniMax\'s expander') : THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking]);
+  if (o.thinking && o.thinking !== 'off' && !fixed) rows.push([t('Prompt planning'), job.runner === 'gpu' && !o.planner ? t('MiniMax\'s expander')
+    : `${THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking} · ${plannerOf(o)}`]);
   if (job.variation) rows.push([t('Variation'), t('{index} of {count}{label}', { index: job.variation.index, count: job.variation.count, label: !job.variation.planned && !job.variation.written && job.variation.label ? `: ${job.variation.label}` : '' })]);
   if (job.runner === 'gpu') rows.push(...gpuPictureRows(o, job.made));
   else rows.push([t('Previews'), o.previews ? String(o.previews) : t('Off', { ctx: 'previews' })]);
@@ -3593,8 +3665,12 @@ function renderInfo() {
     // The File row above already names the format; this one stays for the quality a JPEG or WebP was saved at.
     if (lossy) rows.push([t('Format'), t('{format}, quality {quality}', { format: String(o.format).toUpperCase(), quality: number(o.compression) })]);
     else if (!Number.isFinite(item.bytes)) rows.push([t('Format'), String(o.format || '').toUpperCase()]);
-    if (o.thinking && o.thinking !== 'off') rows.push([t('Planning'), gpu ? (item.planning_skipped ? t('MiniMax\'s expander failed, made with the prompt as written') : t('MiniMax\'s expander'))
-      : `${THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking}${PLANNING_SKIPPED[item.planning_skipped] ? `: ${PLANNING_SKIPPED[item.planning_skipped]}` : ''}`]);
+    const effort = THINKING.find(([v]) => v === o.thinking)?.[1] || o.thinking, skipped = planningSkipped(item.planning_skipped, plannerOf(o));
+    if (o.thinking && o.thinking !== 'off') rows.push([t('Planning'), gpu && !o.planner ? (item.planning_skipped ? t('MiniMax\'s expander failed, made with the prompt as written') : t('MiniMax\'s expander'))
+      // On the GPU, when the text model chosen didn't plan, MiniMax's expander did.
+      : gpu && item.planner_skipped ? t('{model} did not plan it ({reason}); MiniMax\'s expander did', { model: plannerOf(o), reason: item.planner_skipped === 'refused' ? t('refused') : t('failed') })
+      // A refusal names the model that refused; otherwise the model is named before what happened.
+      : item.planning_skipped === 'refused' ? `${effort}: ${skipped}` : `${effort} · ${plannerOf(o)}${skipped ? `: ${skipped}` : ''}`]);
     if (gpu) rows.push(...gpuPictureRows(o, item.made));
     if (item.variation) rows.push([t('Variation'), t('{index} of {count}{label}', { index: item.variation.index, count: item.variation.count, label: item.variation.planned || item.variation.written ? '' : `: ${item.variation.label}` })]);
     if (item.cleaned) rows.push([t('Before sending'), cleanedNote(item.cleaned)]);
@@ -3604,6 +3680,8 @@ function renderInfo() {
     const cost = usageCost(o.model, item.usage), planned = planningCost(item), images = o.n > 1 ? ' ' + t('({n} images)', { n: o.n }) : '';
     if (cost !== null) rows.push([o.n > 1 ? t('Request cost') : t('Cost'), planned !== null ? t('{total}{images}, with {planning} of planning', { total: formatUsd(cost + planned), images, planning: formatUsd(planned) })
       : item.planning_usage || item.variation_usage ? t('{total}{images} + planning', { total: formatUsd(cost), images }) : formatUsd(cost) + images]);
+    // A picture of the GPU costs nothing but its planning, when a text model the person chose made it.
+    else if (planned !== null && planned > 0) rows.push([t('Planning cost'), formatUsd(planned)]);
   }
   // Converter para JPEG: what the file was before.
   const converted = item.converted;
@@ -3671,7 +3749,9 @@ function renderEditPanel() {
   $('#edit-quality').value = qualities(model).some(([v]) => v === prefs.quality) ? prefs.quality : 'high';
   $('#edit-quantity').value = String(Math.min(10, prefs.editN || 1));
   $('#edit-complexity').value = prefs.complexity; $('#edit-previews').value = String(prefs.previews);
-  syncThinking($('#edit-thinking'), model); $('#edit-thinking').value = prefs.thinking; if (!$('#edit-thinking').value) $('#edit-thinking').value = 'off';
+  fillPlanner($('#edit-planner'), model, prefs.planner || '');
+  syncThinking($('#edit-thinking'), model, $('#edit-planner').value); $('#edit-thinking').value = prefs.thinking; if (!$('#edit-thinking').value) $('#edit-thinking').value = 'off';
+  $('#edit-planner-hint').textContent = plannerHint(state.models[model], $('#edit-planner').value);
   loraChoice.edit = loraCopy(prefs.loras); renderLoraFields();
   renderCleanBefore();
   // Lines being written stay when another version opens, like the text in the box.
@@ -3693,18 +3773,25 @@ function updateEditCost() {
     inputs: [[item.width, item.height]], promptLength: withNotes(ACTIONS[action].prompt, boxNotes()).length });
   else {
     const redo = viewer.maskPainted && !$('#edit-prompt').value.trim(), cover = viewer.maskPainted && brushCovers();
-    showCost('#edit-cost', { model: o.model, quality: o.quality, size: o.size, n: o.n, previews: o.previews, planning: redo ? [] : planningCalls(o, varyForms.edit.mode === 'auto' && o.n > 1),
+    showCost('#edit-cost', { model: o.model, quality: o.quality, size: o.size, n: o.n, previews: o.previews, planner: o.planner, planning: redo ? [] : planningCalls(o, varyForms.edit.mode === 'auto' && o.n > 1),
       inputs: [[item.width, item.height], ...viewer.refs.map(refSize)], promptLength: redo ? (cover ? FILL_PROMPT : INPAINT_PROMPT).length : (cover ? COVER_NOTE.length : 0) + $('#edit-prompt').value.length });
   }
 }
 function persistEdit() {
   renderVary('edit'); updateEditCost(); renderPresets('edit');
   savePrefs({ edit: { model: $('#edit-model').value, quality: $('#edit-quality').value, editN: Number($('#edit-quantity').value), complexity: $('#edit-complexity').value,
-    previews: Number($('#edit-previews').value), thinking: $('#edit-thinking').value, vary: varyForms.edit.mode !== 'same', loras: loraChoice.edit } });
+    previews: Number($('#edit-previews').value), thinking: $('#edit-thinking').value, vary: varyForms.edit.mode !== 'same', loras: loraChoice.edit, planner: $('#edit-planner').value } });
 }
 $('#edit-model').onchange = () => {
   syncModelFields($('#edit-model'), $('#edit-quality'), $('#edit-complexity')); syncProviderFields(state.models[$('#edit-model').value], { previews: $('#edit-previews') });
-  syncThinking($('#edit-thinking'), $('#edit-model').value); renderLoraFields(); persistEdit();
+  fillPlanner($('#edit-planner'), $('#edit-model').value, $('#edit-planner').value);
+  syncThinking($('#edit-thinking'), $('#edit-model').value, $('#edit-planner').value); renderLoraFields(); persistEdit();
+  $('#edit-planner-hint').textContent = plannerHint(state.models[$('#edit-model').value], $('#edit-planner').value);
+};
+$('#edit-planner').onchange = () => {
+  syncThinking($('#edit-thinking'), $('#edit-model').value, $('#edit-planner').value);
+  $('#edit-planner-hint').textContent = plannerHint(state.models[$('#edit-model').value], $('#edit-planner').value);
+  persistEdit();
 };
 for (const s of ['#edit-quality', '#edit-quantity', '#edit-complexity', '#edit-previews', '#edit-thinking']) $(s).addEventListener('change', persistEdit);
 function renderEditRefs() { renderRefList(REF_TARGETS.edit); renderBox(); updateEditCost(); }
@@ -3722,13 +3809,13 @@ $('#edit-clear').onclick = () => { const box = $('#edit-prompt'); box.value = ''
  * image being changed (Auto).
  */
 function sourceOptions(item) {
-  const { seed, loras, engine, ...base } = { ...DEFAULT_OPTIONS, ...(item.options || {}) };
+  const { seed, loras, engine, planner, ...base } = { ...DEFAULT_OPTIONS, ...(item.options || {}) };
   return base;
 }
 function editOptions(item) {
   const model = $('#edit-model').value, gpu = isGpu(model);
   return { ...sourceOptions(item), model, quality: $('#edit-quality').value, n: Number($('#edit-quantity').value), complexity: $('#edit-complexity').value,
-    previews: Number($('#edit-previews').value), thinking: $('#edit-thinking').value, vary: varyForms.edit.mode !== 'same',
+    previews: Number($('#edit-previews').value), thinking: $('#edit-thinking').value, vary: varyForms.edit.mode !== 'same', planner: $('#edit-planner').value,
     size: gpu ? 'auto' : editSize(item.width, item.height, state.models[model]?.flex), ...(gpu ? { loras: chosenLoras('edit') } : {}) };
 }
 $('#edit-clean').onchange = () => setCleanBefore($('#edit-clean').value);

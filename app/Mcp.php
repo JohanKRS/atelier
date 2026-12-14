@@ -138,7 +138,7 @@ TEXT;
                     'background'=>['type'=>'string','enum'=>['auto','opaque','transparent'],'description'=>'transparent needs png or webp.'],
                     'format'=>['type'=>'string','enum'=>['png','jpeg','webp'],'description'=>'File format. Default png. On the GPU model, png comes as jpeg when Settings › GPU saves its pictures as JPEG (gpu_status, set_gpu_pictures).'],
                     'n'=>$n,'vary'=>$vary,'lines'=>$lines,'reference_image_ids'=>$refs,'title'=>$title,
-                    'planning'=>$f['planning'],'complexity'=>$f['complexity'],'loras'=>$f['loras'],'seed'=>$f['seed'],'album_id'=>$f['album'],
+                    'planning'=>$f['planning'],'planner'=>$f['planner'],'complexity'=>$f['complexity'],'loras'=>$f['loras'],'seed'=>$f['seed'],'album_id'=>$f['album'],
                 ],'required'=>['prompt']]],
             ['name'=>'edit_image','title'=>'Edit image','annotations'=>$write,
                 'description'=>'Change an image from the library following an instruction. The result is saved as a new version linked to the original, which is kept. Keeps the original proportions unless size is given. '
@@ -156,7 +156,7 @@ TEXT;
                     'mask'=>['type'=>'string','description'=>'Instead of areas: a PNG or WebP (base64 or data URL), stretched to the image\'s size, whose transparent pixels are the part to change (the image API\'s convention); a mask with no transparency marks it in white on black.'],
                     'cover'=>['type'=>'boolean','description'=>'Cobrir, with areas or mask: erase the area before sending, so nothing of what was there is kept. Default false.'],
                     'reference_image_ids'=>$refs,'size'=>$size,'quality'=>$quality,'model'=>$model,'n'=>$n,'vary'=>$vary,'lines'=>$lines,'title'=>$title,
-                    'planning'=>$f['planning'],'complexity'=>$f['complexity'],'loras'=>$f['loras'],'seed'=>$f['seed'],'clean_first'=>$f['cleanFirst'],'album_id'=>$f['album'],
+                    'planning'=>$f['planning'],'planner'=>$f['planner'],'complexity'=>$f['complexity'],'loras'=>$f['loras'],'seed'=>$f['seed'],'clean_first'=>$f['cleanFirst'],'album_id'=>$f['album'],
                 ],'required'=>['image_id']]],
             ['name'=>'upscale_image','title'=>'Upscale image','annotations'=>$write,
                 'description'=>'Recreate a library image at a larger size with more detail, keeping its proportions (the API has no native upscaler, so small details may change). Saved as a new version. '
@@ -306,9 +306,11 @@ TEXT;
         // GPU's model is used only when asked for: it makes pictures only while the account's notebook is on.
         if (Images::model((string)($base['model'] ?? '')) === null || Images::provider((string)$base['model']) === 'gpu') unset($base['model']);
         unset($base['loras'], $base['seed'], $base['engine']);
-        $o = array_merge($base, ['n'=>1, 'previews'=>0, 'thinking'=>'off']);
+        // The planner is only the one asked for here, not the one of the image the options came from.
+        $o = array_merge($base, ['n'=>1, 'previews'=>0, 'thinking'=>'off', 'planner'=>'']);
         foreach (['model','quality','background','format','complexity'] as $name) if (isset($args[$name])) $o[$name] = $args[$name];
         if (isset($args['planning'])) $o['thinking'] = $args['planning'];
+        if (isset($args['planner'])) $o['planner'] = Planner::choice($args['planner']);
         $id = (string)($o['model'] ?? 'gpt-image-2.6-flare'); $model = Images::model($id);
         $provider = $model !== null ? Images::provider($id) : null;
         if ($model && !isset($args['quality']) && in_array($o['quality'] ?? '', ['xhigh','max'], true) && !$model['extended']) $o['quality'] = 'high';

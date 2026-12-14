@@ -48,6 +48,19 @@ final class Jobs
 
     public function __construct(private Vault $vault, private array $config) {}
 
+    /** The connection of the planners the person chooses (Planner), for tests: same signature as Stream::post. */
+    private ?\Closure $plannerTransport = null;
+    public function withPlannerTransport(?\Closure $transport): self { $copy = clone $this; $copy->plannerTransport = $transport; return $copy; }
+    /**
+     * How long the planning of a GPU request may take while the page waits for the request to be queued (the web server
+     * stops at 120 s on Hostinger): the prompt first, then the directions of a varied batch with what is left.
+     */
+    public const GPU_PLANNING_SECONDS = 100;
+
+    /** Whether a request plans at all: its prompt (Planejamento do prompt), or the directions of a varied batch. */
+    private static function plans(array $options, bool $lines): bool
+    { return ($options['thinking'] ?? 'off') !== 'off' || (!$lines && (int)($options['n'] ?? 1) > 1 && !empty($options['vary'])); }
+
     private function maxParallel(): int { return max(1, min(16, (int)($this->config['max_parallel'] ?? 4))); }
 
     /** @return list<array> one job per requested image */
@@ -129,6 +142,8 @@ final class Jobs
             $cleaned = $cleaned === null ? $cleanFirst : self::strongestClean([$cleaned, $cleanFirst]);
         }
         Images::requireKey($this->vault, $key, $options['model']);
+        // The text model chosen to plan needs its own key, when the request plans at all.
+        if ($options['planner'] !== '' && self::plans($options, $lines !== null)) Planner::requireKey($this->vault, $key, $options['planner']);
         // An open model on the GPU worker: the request waits in line for it, with what each LoRA chosen is, in the format
         // the worker saves the picture in (a PNG as a JPEG when Settings › GPU says so).
         if ($provider === 'gpu') {
@@ -280,9 +295,15 @@ final class Jobs
         if ($count > 1) $payload['batch_of'] = $count;
         $ids = self::batchIds($id, $count);
         // The GPU worker takes each image on its own, with nothing of this server's in between: a varied batch is planned
-        // now, once (only a new batch: a repeated one finds its requests).
+        // now, once (only a new batch: a repeated one finds its requests), and so is the prompt when a text model the
+        // person chose plans it instead of MiniMax's expander (once for every image, as the expander's would differ).
         $directions = null; $planned = null;
-        if ($vary && $runner !== null && !$this->find($ids[0], $key)) [$directions, $planned] = $this->planVariations($payload, $count, $ids[0], $key);
+        if ($runner !== null && !$this->find($ids[0], $key)) {
+            $until = time() + self::GPU_PLANNING_SECONDS;
+            if (($payload['options']['planner'] ?? '') !== '' && ($payload['options']['thinking'] ?? 'off') !== 'off' && ($payload['kind'] ?? '') === 'image')
+                $payload = $this->planGpuPrompt($payload, $ids[0], $key, $until - 25);
+            if ($vary) [$directions, $planned] = $this->planVariations($payload, $count, $ids[0], $key, $until);
+        }
         // The images it sends go once into a file of the batch's first request; a repeated request keeps the file of the
         // one it repeats.
         $fresh = self::carriesInputs($payload) && !isset($payload['inputs']);
@@ -318,10 +339,17 @@ final class Jobs
      * planning failed): each image takes a fixed one.
      * @return array{0:?list<string>,1:?array} the directions and the planning's usage
      */
-    private function planVariations(array $p, int $count, string $first, string $key): array
+    private function planVariations(array $p, int $count, string $first, string $key, ?int $until = null): array
     {
-        $planner = $this->vault->apiKey($key) !== '' ? new OpenAI($this->vault->apiKey($key), 75)
-            : ($this->vault->geminiKey($key) !== '' ? new GeminiImages($this->vault->geminiKey($key), 75) : null);
+        $seconds = min(75, ($until ?? time() + 75) - time());
+        // Too little time left after planning the prompt: each image takes a fixed direction.
+        if ($seconds < 15) return [null, null];
+        $model = (string)($p['options']['planner'] ?? '');
+        try {
+            $planner = $model !== '' ? (new OpenAI('', $seconds))->withPlanner(Planner::for($this->vault, $key, $model, $seconds, $this->plannerTransport))
+                : ($this->vault->apiKey($key) !== '' ? new OpenAI($this->vault->apiKey($key), $seconds)
+                : ($this->vault->geminiKey($key) !== '' ? new GeminiImages($this->vault->geminiKey($key), $seconds) : null));
+        } catch (HttpError) { $planner = null; }
         if ($planner === null) return [null, null];
         if (function_exists('set_time_limit')) @set_time_limit(150);
         $result = null;
@@ -329,6 +357,45 @@ final class Jobs
         catch (\Throwable $e) { error_log('Atelier: variation planning for the GPU failed ('.($e instanceof HttpError ? 'HTTP '.$e->status : get_class($e)).')'); }
         try { if ($planner->paidCount()) $this->vault->recordSpend($first, $planner->paid(), $key); } catch (\Throwable $e) { logFailure($e); }
         return [$result['variations'] ?? null, $result['usage'] ?? null];
+    }
+
+    /**
+     * The prompt of a GPU picture planned now by the text model the person chose, in place of MiniMax's expander: the
+     * worker then gets it as written, with planning off. When that model refuses or fails, the expander plans on the GPU
+     * as usual, and the picture's details say so. Paid apart, with the request.
+     */
+    private function planGpuPrompt(array $p, string $first, string $key, int $until): array
+    {
+        $count = count($p['references'] ?? []);
+        $operation = (string)($p['operation'] ?? 'generate');
+        $extra = '';
+        if ($count) $extra .= ' The attached pictures are <Picture 1>, <Picture 2>… in the order they were sent: keep naming them with those labels.';
+        if ($operation !== 'generate' && $count) $extra .= ' <Picture 1> is the picture being changed.';
+        if (!empty($p['mask']) && $count) $extra .= ' Only a marked area of <Picture 1> changes (the image model is shown which): describe what goes in it.';
+        // Size Auto on a new picture: the shape is the planner's to choose, as MiniMax's expander would.
+        $shape = ($p['options']['size'] ?? 'auto') === 'auto' && $operation === 'generate';
+        if ($shape) $extra .= ' The shape of the picture is yours to choose: after the prompt, write one last line "Aspect ratio: W:H" with the aspect ratio that suits this picture best (such as 1:1, 4:5, 3:4, 2:3, 9:16, 5:4, 4:3, 3:2, 16:9 or 21:9). That line is not part of the prompt.';
+        if (function_exists('set_time_limit')) @set_time_limit(150);
+        $text = null; $skipped = 'failed'; $paid = null;
+        try {
+            $planner = Planner::for($this->vault, $key, (string)$p['options']['planner'], max(15, $until - time()), $this->plannerTransport);
+            [$text, $skipped, $paid] = $planner->planPrompt(GpuImages::mentions((string)$p['prompt'], $count), $p['references'] ?? [], (string)$p['options']['thinking'],
+                !empty($p['cleaned']) && $count ? OpenAI::CLEANED_PLANNING : '', null, $extra);
+        } catch (\Throwable $e) {
+            error_log('Atelier: prompt planning for the GPU failed ('.($e instanceof HttpError ? 'HTTP '.$e->status : get_class($e)).'), MiniMax\'s expander plans instead');
+        }
+        if ($paid !== null) {
+            try { $this->vault->recordSpend($first, [$paid], $key); } catch (\Throwable $e) { logFailure($e); }
+            $p['planning_usage'] = $paid['usage'];
+        }
+        if ($text !== null && $shape && preg_match('/\n[ \t*_]*Aspect ratio:?[ \t*_]*(\d{1,2})[ \t]*[:x×][ \t]*(\d{1,2})[ \t*_.]*\z/iu', "\n".$text, $m)) {
+            $text = rtrim(mb_substr($text, 0, mb_strlen($text) - mb_strlen(ltrim($m[0], "\n"))));
+            [$w, $h] = [(int)$m[1], (int)$m[2]];
+            if ($w > 0 && $h > 0 && max($w, $h) / min($w, $h) <= 5) $p['planned_shape'] = [$w, $h];
+        }
+        if ($text !== null && $text !== '') $p['planned_prompt'] = $text;
+        else $p['planner_skipped'] = $skipped ?? 'failed';
+        return $p;
     }
 
     /** Queue a new request with the same inputs as an earlier one (references included). */
@@ -375,8 +442,11 @@ final class Jobs
         $existing = $this->batch($id, $count, $key); if ($existing) return $existing;
         $p = $source['payload'];
         $before = $p['options']['loras'] ?? [];
+        // A planner the keys no longer list: the image model's own plans.
+        if (!Planner::known($p['options']['planner'] ?? '')) $p['options']['planner'] = '';
         $p['options'] = Images::options($n === null ? $p['options'] : array_merge($p['options'], ['n'=>$n]));
         Images::requireKey($this->vault, $key, $p['options']['model']);
+        if ($p['options']['planner'] !== '' && self::plans($p['options'], is_array($p['lines'] ?? null))) Planner::requireKey($this->vault, $key, $p['options']['planner']);
         if ($gpu) {
             $worker = new Gpu($this->vault, $this->config);
             $p['options']['loras'] = $worker->resolveLoras($p['options']['loras'], $p['options']['engine'], $key, is_array($before) ? $before : []);
@@ -385,7 +455,8 @@ final class Jobs
         if (!empty($p['parent_id'])) {
             try { $this->vault->image((string)$p['parent_id'], $key, true); } catch (HttpError) { $p['parent_id'] = null; $p['operation'] = 'generate'; }
         }
-        $p['image_ids'] = []; $p['error'] = null; $p['variation_usage'] = null; unset($p['dismissed'], $p['error_kind'], $p['upload'], $p['made'], $p['sent_prompt']);
+        $p['image_ids'] = []; $p['error'] = null; $p['variation_usage'] = null;
+        unset($p['dismissed'], $p['error_kind'], $p['upload'], $p['made'], $p['sent_prompt'], $p['planned_prompt'], $p['planned_shape'], $p['planning_usage'], $p['planner_skipped']);
         if ($album !== null) { Vault::validId($album); $p['album'] = $album; }
         return $this->insertEach($id, $p, $key, $gpu ? 'gpu' : null);
     }
@@ -818,6 +889,9 @@ final class Jobs
         try {
             if (isset($p['clean_first'])) $p = $this->cleanFirst($id, $p, $keepalive);
             $api ??= Images::client((string)($p['options']['model'] ?? ''), $this->vault, $key, $this->config);
+            // The text model the person chose plans in place of the image API's own.
+            if (($p['options']['planner'] ?? '') !== '')
+                $api = $api->withPlanner(Planner::for($this->vault, $key, (string)$p['options']['planner'], (int)($this->config['api_timeout'] ?? 600), $this->plannerTransport));
             $from = $api->paidCount();
             if (isset($p['variation']) && !array_key_exists('direction', $p['variation'])) {
                 $p = $this->resolveVariation($id, $p, $api, $key, $keepalive);
@@ -1169,8 +1243,13 @@ final class Jobs
             if (($p['kind'] ?? 'video') === 'image') {
                 $prompt = GpuImages::prompt($p);
                 $p['sent_prompt'] = $prompt; $this->savePayload((string)$id, $p, $key);
+                // A prompt already planned by the text model the person chose goes as it is: the expander stays off.
+                // With size Auto, the shape it chose goes as the size asked for (the worker reads only its proportion).
+                $options = $p['options']; $megapixels = GpuImages::megapixels($options);
+                if (is_string($p['planned_prompt'] ?? null)) $options['thinking'] = 'off';
+                if (is_array($p['planned_shape'] ?? null) && ($options['size'] ?? 'auto') === 'auto') $options['size'] = $p['planned_shape'][0].'x'.$p['planned_shape'][1];
                 return ['id'=>(string)$id, 'kind'=>'image', 'prompt'=>$prompt, 'plan'=>GpuImages::planParts($p), 'operation'=>$p['operation'] ?? 'generate',
-                    'options'=>['megapixels'=>GpuImages::megapixels($p['options'])] + $p['options'], 'images'=>count($p['references'] ?? []), 'mask'=>!empty($p['mask']),
+                    'options'=>['megapixels'=>$megapixels] + $options, 'images'=>count($p['references'] ?? []), 'mask'=>!empty($p['mask']),
                     'created'=>(int)$job['created']];
             }
             // Pictures and sounds go as data URLs; a video goes as its place in the list and its size, for videoMedia.
@@ -1272,16 +1351,19 @@ final class Jobs
         if (($p['upload'] ?? null) !== $upload) throw new HttpError(409, t('This upload belongs to another request.'));
         $bytes = $this->vault->readUpload($upload, $key);
         $seed = is_int($info['seed'] ?? null) ? $info['seed'] : null;
-        $planned = is_string($info['planned_prompt'] ?? null) && trim($info['planned_prompt']) !== '' ? mb_substr(trim($info['planned_prompt']), 0, 32000) : null;
+        // Planned here by the text model the person chose, or on the GPU by MiniMax's expander.
+        $planned = is_string($p['planned_prompt'] ?? null) ? $p['planned_prompt']
+            : (is_string($info['planned_prompt'] ?? null) && trim($info['planned_prompt']) !== '' ? mb_substr(trim($info['planned_prompt']), 0, 32000) : null);
         $skipped = $planned === null && ($p['options']['thinking'] ?? 'off') !== 'off' ? 'failed' : null;
         $made = array_filter(['seed'=>$seed, 'seconds'=>is_int($info['took'] ?? null) ? $info['took'] : null, 'gpu'=>is_string($info['gpu'] ?? null) ? mb_substr($info['gpu'], 0, 80) : null], fn($v) => $v !== null);
         $title = $p['label'] ?? mb_substr(preg_replace('/\s+/u', ' ', $p['prompt']) ?? '', 0, 80);
         try {
             $item = $this->vault->saveImage($bytes, ['title'=>$title,'prompt'=>$p['prompt'],'original_prompt'=>$p['prompt'],'planned_prompt'=>$planned,'planning_skipped'=>$skipped,
                 'options'=>['seed'=>$seed] + $p['options'],'parent_ids'=>$p['parent_ids'] ?? [],'parent_id'=>$p['parent_id'] ?? null,'operation'=>$p['operation'] ?? 'generate',
-                'label'=>$p['label'] ?? null,'job_id'=>$id,'usage'=>null,'planning_usage'=>null,'variation'=>self::variationInfo($p),'variation_usage'=>$p['variation_usage'] ?? null,
+                'label'=>$p['label'] ?? null,'job_id'=>$id,'usage'=>null,'planning_usage'=>$p['planning_usage'] ?? null,'variation'=>self::variationInfo($p),'variation_usage'=>$p['variation_usage'] ?? null,
                 'cleaned'=>self::cleanedOf($p),'engine'=>$p['options']['engine'] ?? null,'made'=>$made]
-                + (is_string($p['typed'] ?? null) ? ['typed'=>$p['typed']] : []), $key, is_string($p['album'] ?? null) ? $p['album'] : null);
+                + (is_string($p['typed'] ?? null) ? ['typed'=>$p['typed']] : []) + (is_string($p['planner_skipped'] ?? null) ? ['planner_skipped'=>$p['planner_skipped']] : []),
+                $key, is_string($p['album'] ?? null) ? $p['album'] : null);
         } catch (\RuntimeException $e) { throw new HttpError(422, t('The GPU sent an invalid picture.')); }
         $p['image_ids'] = [$item['id']]; $p['made'] = $made; unset($p['upload']);
         $this->applyCover($p, $item['id'], $key);

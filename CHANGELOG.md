@@ -6,6 +6,15 @@ To update an install, replace the app files with the ones from the new zip and k
 
 ## [Unreleased]
 
+### Pictures and videos
+
+- **Choose the text model that plans a prompt**: a new **Planning model** list under **Prompt planning**, in **More options** of the generator and in the edit panel, with every text model of the account's keys, by provider (Claude, GPT and Gemini, the same list as the writer of the stories, newer models included). **Automatic** keeps what each image model did before: GPT-6 Sol for GPT Image, Gemini 3.8 Flash for Nano Banana and MiniMax's expander on the GPU.
+  - The model chosen rewrites the prompt at the effort chosen in **Prompt planning**, and also plans the directions of a varied batch (**Variations**). It is paid with its own key; the estimate and the details of each picture show what its planning cost.
+  - On the GPU, the model chosen plans once, on the server, before the pictures wait for the notebook, in place of MiniMax's expander, and chooses the shape when the size is **Auto**, as the expander did (the pictures still cost nothing). If it refuses or fails, the expander plans on the GPU as before.
+  - If it refuses a prompt, the picture is made with the prompt as written, as before, and the details say which model refused.
+  - Presets and **Use prompt** keep the model chosen.
+- **The helper of the video window** (**Improve the prompt**) now lists the text models of the account's keys, by provider, instead of only Claude, GPT and Gemini, and remembers the one used last.
+
 ### Library
 
 - **A video's page now looks like a picture's**, so going from one to the other in a stack no longer changes the whole screen:
@@ -52,6 +61,7 @@ To update an install, replace the app files with the ones from the new zip and k
 
 ### MCP
 
+- `generate_image` and `edit_image` take `planner`: a text model of the account's keys (or `auto`) that plans the prompt and the directions of a varied batch, as on the page. `improve_video_prompt` takes `model`, one of the same text models.
 - The Audio section over MCP, with the same rules as the page: `list_audio_models`, `make_voice`, `make_music`, `improve_audio_prompt`, `edit_audio`, `import_audio`, `list_audio`, `get_audio` (a download link), `update_audio`, `make_audio_cover` and `set_audio_cover`, and music albums with `create_album` (`music: true`) and `update_album`. The lyrics and the description go to each model in its own form, as from the page.
 - 3D over MCP: `list_3d_models` (what each model makes, its pros and cons, GPU and license, and whether the GPU is on), `make_3d` (a picture of the library, with Pixal3D's extra views if wanted) and `get_3d` (the model's details, its cover and a download link). `list_images` takes `kind: 3d`, and `check_requests` follows the 3D requests like the other GPU ones.
 

@@ -190,7 +190,7 @@ The threat model and what the app doesn't protect against are in [SECURITY.md](.
 
 ```sh
 # PHP: the vault, the API contracts, stories, comics, Gemini, the model catalog, visual novels, video requests and the prompt helper, pictures and LoRAs on the GPU, startup, translations, voices and music, 3D models
-php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php && php tests/model3d.php
+php tests/run.php && php tests/stories.php && php tests/comics.php && php tests/gemini.php && php tests/catalog.php && php tests/vn.php && php tests/albums.php && php tests/video_prompt.php && php tests/planner.php && php tests/gpu_images.php && php tests/clean_php.php && php tests/mcp_tools.php && php tests/users.php && php tests/startup.php && php tests/i18n.php && php tests/audio.php && php tests/model3d.php
 # JavaScript
 node tests/outpaint.mjs && node tests/lineage.mjs && node tests/pricing.mjs && node tests/video.mjs && node tests/library.mjs && node tests/clean.mjs && node tests/story.mjs && node tests/reader.mjs && node tests/comics.mjs && node tests/pack.mjs
 # The GPU worker against a local server (no GPU: test patterns, tones and small 3D files made with ffmpeg, Pillow and Python)

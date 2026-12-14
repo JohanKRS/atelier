@@ -6,12 +6,15 @@ namespace Studio;
  * The prompt helper of the video window: one call to Claude, GPT or Gemini (with the account's own key) that rewrites the
  * person's idea into the prompt MiniMax H3 reads best, in the structure of its official prompt guides (the base format
  * for text and first/last frames, the reference format for everything else), with the request's inputs named the way
- * the worker connects them (labels()).
+ * the worker connects them (labels()). The person chooses the text model (any of the keys', as Planner lists them), or
+ * only the provider, which then answers with its model below.
  */
 final class VideoPrompt
 {
-    /** The model of each provider: fast enough to answer within a web request, good with structure and dialogue. */
+    /** The model of each provider when only the provider is chosen: fast enough to answer within a web request, good with structure and dialogue. */
     public const MODELS = ['claude'=>'claude-sonnet-5-5', 'gpt'=>'gpt-6.2-sol', 'gemini'=>'gemini-4-neon'];
+    /** The helper's names of the providers, by Planner's. */
+    private const NAMES = ['claude'=>'claude', 'openai'=>'gpt', 'gemini'=>'gemini'];
 
     public const INSTRUCTIONS = <<<'TXT'
 You write prompts for MiniMax H3, an open model that makes a video together with its sound (voices, effects, music) in one pass, from text and optional pictures, videos and sounds. You receive the person's idea (in any language, often rough), the settings of the request and the inputs it brings, and you return the one prompt H3 should get. Output only the prompt, in English, with no commentary, no markdown and no code fences.
@@ -115,17 +118,34 @@ TXT;
     }
 
     /**
+     * The provider and the model that answer: the text model asked for, else the model of the provider asked for, else
+     * the first provider with a key. @return array{0:string,1:string} the helper's name of the provider, the model
+     */
+    public function choose(array $input, string $key): array
+    {
+        $providers = $this->providers($key);
+        $model = $input['model'] ?? '';
+        if ($model !== '' && $model !== null) {
+            if (!is_string($model) || Planner::provider($model) === null) throw new HttpError(422, t('Unknown planning model. Choose one of the text models in the list.'));
+            $provider = self::NAMES[Planner::provider($model)];
+            if (!in_array($provider, $providers, true)) Planner::requireKey($this->vault, $key, $model);
+            return [$provider, $model];
+        }
+        $provider = (string)($input['provider'] ?? ($providers[0] ?? ''));
+        if (!in_array($provider, $providers, true)) throw new HttpError(422, t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.'));
+        return [$provider, self::MODELS[$provider]];
+    }
+
+    /**
      * Rewrites the idea. $input: prompt, options (as the video window sends them), inputs (kind, role, at, and id for
-     * library pictures and videos or data for a picture from the device; name for a sound), provider.
-     * @return array{prompt:string,provider:string,model:string,cost:float}
+     * library pictures and videos or data for a picture from the device; name for a sound), model or provider.
+     * @return array{prompt:string,provider:string,model:string,label:string,cost:float}
      */
     public function improve(array $input, string $key): array
     {
         $idea = trim((string)($input['prompt'] ?? ''));
         if ($idea === '' || mb_strlen($idea) > 8000) throw new HttpError(422, t('Describe the video in up to 8,000 characters.'));
-        $providers = $this->providers($key);
-        $provider = (string)($input['provider'] ?? ($providers[0] ?? ''));
-        if (!in_array($provider, $providers, true)) throw new HttpError(422, t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.'));
+        [$provider, $chosen] = $this->choose($input, $key);
         $raw = is_array($input['inputs'] ?? null) ? array_slice(array_values($input['inputs']), 0, 16) : [];
         $inputs = [];
         foreach ($raw as $in) if (is_array($in) && in_array($in['kind'] ?? null, ['image','video','audio'], true) && in_array($in['role'] ?? null, ['key','ref','source'], true))
@@ -171,31 +191,23 @@ TXT;
         $text = "Request:\n- What: $kind.\n- Length: ".number_format($seconds, 2, '.', '')." seconds at 24 fps. Shape: $shape.$keep\n- Format: ".($format === 'base' ? '[A] base' : '[B] reference')
             ."\n- Inputs:".($lines ? "\n  ".implode("\n  ", $lines) : ' none')."\n\nThe person's idea (they may have written @1, @2 for <Picture 1>, <Picture 2>, @v1 for <Video 1> and @s1 for <Audio 1>):\n\"\"\"\n$idea\n\"\"\"";
 
-        [$prompt, $model, $usage, $cost] = match ($provider) {
-            'claude' => $this->claude($text, $pictures, $key),
-            'gemini' => $this->gemini($text, $pictures, $key),
-            default => $this->gpt($text, $pictures, $key),
-        };
+        [$prompt, $model, $usage, $cost] = $this->call($provider, $chosen, self::INSTRUCTIONS, $text, $pictures, $key);
         $prompt = trim(preg_replace('/\A```[a-z]*\s*|\s*```\z/', '', trim($prompt)) ?? '');
         if ($prompt === '') throw new HttpError(502, t('The model gave back an empty prompt. Try again.'));
         if (mb_strlen($prompt) > 8000) $prompt = mb_substr($prompt, 0, 8000);
         try { $this->vault->recordSpend(bin2hex(random_bytes(16)), [['model'=>$model, 'usage'=>$usage, 'kind'=>'video-prompt', 'cost'=>$cost]], $key); }
         catch (\Throwable $e) { logFailure($e); }
-        return ['prompt'=>$prompt, 'provider'=>$provider, 'model'=>$model, 'cost'=>$cost];
+        return ['prompt'=>$prompt, 'provider'=>$provider, 'model'=>$model, 'label'=>Planner::label($model), 'cost'=>$cost];
     }
 
     /**
      * One call to the provider with other instructions (the lyric helper, MusicPrompt), kept with the account's spending
      * as $kind. @return array{0:string,1:string,2:float} the answer's text, the model and the cost
      */
-    public function ask(string $provider, string $instructions, string $text, string $key, string $kind): array
+    public function ask(string $provider, string $instructions, string $text, string $key, string $kind, ?string $model = null): array
     {
-        if (!in_array($provider, $this->providers($key), true)) throw new HttpError(422, t('Add a Claude, OpenAI or Gemini key in Settings to improve prompts.'));
-        [$out, $model, $usage, $cost] = match ($provider) {
-            'claude' => $this->claude($text, [], $key, $instructions),
-            'gemini' => $this->gemini($text, [], $key, $instructions),
-            default => $this->gpt($text, [], $key, $instructions),
-        };
+        [$provider, $chosen] = $this->choose($model !== null && $model !== '' ? ['model'=>$model] : ['provider'=>$provider], $key);
+        [$out, $model, $usage, $cost] = $this->call($provider, $chosen, $instructions, $text, [], $key);
         try { $this->vault->recordSpend(bin2hex(random_bytes(16)), [['model'=>$model, 'usage'=>$usage, 'kind'=>$kind, 'cost'=>$cost]], $key); }
         catch (\Throwable $e) { logFailure($e); }
         return [$out, $model, $cost];
@@ -210,49 +222,17 @@ TXT;
         return ['mime'=>$m[1], 'data'=>$m[2]];
     }
 
-    private function claude(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
+    /**
+     * One call to the chosen model (Planner), at a medium reasoning level, within a web request.
+     * @param list<array{mime:string,data:string}> $pictures
+     * @return array{0:string,1:string,2:array,3:float} the answer's text, the model, its usage and its cost
+     */
+    private function call(string $provider, string $model, string $instructions, string $text, array $pictures, string $key): array
     {
-        $model = self::MODELS['claude'];
-        $content = array_map(fn($p) => ['type'=>'image', 'source'=>['type'=>'base64', 'media_type'=>$p['mime'], 'data'=>$p['data']]], $pictures);
-        $content[] = ['type'=>'text', 'text'=>$text];
-        $body = ['model'=>$model, 'max_tokens'=>16000, 'system'=>$instructions, 'messages'=>[['role'=>'user', 'content'=>$content]],
-            'thinking'=>['type'=>'adaptive'], 'output_config'=>['effort'=>'medium']];
-        $answer = (new Claude($this->vault->claudeKey($key), 110, $this->claudeTransport))->send($body, fn() => null, fn() => false);
-        $out = '';
-        foreach ($answer['content'] as $block) if (($block['type'] ?? '') === 'text') $out .= (string)($block['text'] ?? '');
-        $used = (string)($answer['model'] ?: $model);
-        return [$out, $used, $answer['usage'], Claude::cost(isset(Claude::MODELS[$used]) ? $used : $model, $answer['usage'])];
-    }
-
-    private function gpt(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
-    {
-        $model = self::MODELS['gpt'];
-        $content = array_map(fn($p) => ['type'=>'input_image', 'image_url'=>'data:'.$p['mime'].';base64,'.$p['data']], $pictures);
-        $content[] = ['type'=>'input_text', 'text'=>$text];
-        $body = ['model'=>$model, 'store'=>false, 'reasoning'=>['effort'=>'medium'], 'max_output_tokens'=>16000, 'instructions'=>$instructions,
-            'input'=>[['role'=>'user', 'content'=>$content]]];
-        $answer = (new Gpt($this->vault->apiKey($key), 110, $this->gptTransport))->send($body, fn() => null, fn() => false);
-        $out = '';
-        // The answer's items come as objects (they can be sent back as they came): read as arrays.
-        $items = json_decode(json_encode($answer['output'], JSON_THROW_ON_ERROR), true);
-        foreach (is_array($items) ? $items : [] as $item) foreach (is_array($item['content'] ?? null) ? $item['content'] : [] as $c) if (($c['type'] ?? '') === 'output_text') $out .= (string)($c['text'] ?? '');
-        $usage = json_decode(json_encode($answer['usage'] ?? [], JSON_THROW_ON_ERROR), true);
-        return [$out, $model, is_array($usage) ? $usage : [], Gpt::cost($model, is_array($usage) ? $usage : [])];
-    }
-
-    private function gemini(string $text, array $pictures, string $key, string $instructions = self::INSTRUCTIONS): array
-    {
-        $model = self::MODELS['gemini'];
-        $content = array_merge([['type'=>'text', 'text'=>$text]], array_map(fn($p) => ['type'=>'image', 'mime_type'=>$p['mime'], 'data'=>$p['data']], $pictures));
-        $body = ['model'=>$model, 'store'=>false, 'system_instruction'=>$instructions, 'input'=>[['type'=>'user_input', 'content'=>$content]], 'safety_settings'=>Gemini::safety(),
-            'generation_config'=>['thinking_level'=>Gemini::thinking('medium', $model), 'max_output_tokens'=>16000]];
-        $json = Gemini::call($this->vault->geminiKey($key), $body, 110, $this->geminiTransport);
-        $out = '';
-        foreach (is_array($json['steps'] ?? null) ? $json['steps'] : (is_array($json['outputs'] ?? null) ? [['type'=>'model_output', 'content'=>$json['outputs']]] : []) as $step) {
-            if (!is_array($step) || ($step['type'] ?? '') !== 'model_output') continue;
-            foreach (is_array($step['content'] ?? null) ? $step['content'] : [] as $c) if (is_array($c) && ($c['type'] ?? '') === 'text') $out .= (string)($c['text'] ?? '');
-        }
-        $usage = is_array($json['usage'] ?? null) ? $json['usage'] : [];
-        return [$out, $model, $usage, Gemini::cost($model, $usage)];
+        $transport = ['claude'=>$this->claudeTransport, 'gpt'=>$this->gptTransport, 'gemini'=>$this->geminiTransport][$provider] ?? null;
+        $secret = Planner::secret($this->vault, $key, (string)Planner::provider($model));
+        $answer = (new Planner($model, $secret, 110, $transport))->ask($instructions, $text, $pictures, 'medium', null, 16000);
+        if ($answer['state'] === 'refused' && $answer['text'] === '') throw new HttpError(502, t('{model} refused to rewrite this idea. Try another model.', ['model'=>Planner::label($model)]));
+        return [$answer['text'], $answer['model'], $answer['usage'], $answer['cost']];
     }
 }

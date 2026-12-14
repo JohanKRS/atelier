@@ -89,7 +89,7 @@ const qualityFields = () => page.evaluate(() => ['#model', '#quality', '#complex
 assert.equal(await page.locator('#model').isHidden(), true, 'the simple mode hides the detailed fields');
 assert.equal(await pressedLevel('#presets'), 'high', 'new installs start on Alta');
 assert.deepEqual(await qualityFields(), ['gpt-image-2.6-flare', 'high', 'high', 'medium']);
-assert.equal(await page.locator('#preset-summary').textContent(), 'GPT Image 2.6 · Flare, qualidade alta, complexidade alta, planejamento do prompt com esforço médio.');
+assert.equal(await page.locator('#preset-summary').textContent(), 'GPT Image 2.6 · Flare, qualidade alta, complexidade alta, prompt planejado pelo GPT-6 Sol com esforço médio.');
 assert.match(await generateCost(), /\+ planejamento$/, 'Alta plans the prompt');
 const altaCost = usd(await generateCost());
 await page.locator('#presets [data-preset="max"]').click();
@@ -118,7 +118,7 @@ await page.locator('#advanced-mode').uncheck({ force: true });
 await page.locator('#presets [data-preset="max"]').click();
 assert.deepEqual(await qualityFields(), ['gpt-image-2', 'high', 'high', 'high']);
 assert.equal(await pressedLevel('#presets'), 'max');
-assert.equal(await page.locator('#preset-summary').textContent(), 'GPT Image 2, qualidade alta, planejamento do prompt com esforço alto.');
+assert.equal(await page.locator('#preset-summary').textContent(), 'GPT Image 2, qualidade alta, prompt planejado pelo GPT-6 Sol com esforço alto.');
 // The checks below use the advanced mode, without prompt planning.
 await page.locator('#advanced-mode').check({ force: true });
 await page.locator('#model').selectOption('gpt-image-2.6-flare');
@@ -1120,7 +1120,8 @@ await generate('Fixture de teste: triângulo dourado');
 await page.waitForFunction(n => !document.querySelector('#feed .tile.job') && document.querySelectorAll('#feed .tile[data-id]').length === n, tilesNow + 1, { timeout: 30000 });
 assert.deepEqual(['quality', 'complexity', 'thinking'].map(k => creations.at(-1).options[k]), ['max', 'high', 'high']);
 await imageTiles.first().locator('.tile-open').click();
-await page.locator('#info-details dd').filter({ hasText: /^Alto$/ }).waitFor();
+// The planning row names the model that planned it.
+await page.locator('#info-details dd').filter({ hasText: /^Alto · GPT-6 Sol$/ }).waitFor();
 assert.match(await page.locator('#info-planned').textContent(), /^Prompt planejado: Fixture de teste: triângulo dourado/);
 // The edit panel has the same levels, and its switch changes the mode everywhere.
 assert.equal(await page.locator('#edit-model').isHidden(), true);

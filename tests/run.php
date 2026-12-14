@@ -54,7 +54,7 @@ try{
   // balance was entered.
   $spendRow=$vault->db->query("SELECT * FROM spend WHERE job_id='$id'")->fetch();
   check($spendRow!==false&&!str_contains((string)$spendRow['data'],'total_tokens')&&(int)$vault->db->query('SELECT COUNT(*) FROM spend')->fetchColumn()===1,'each request keeps its tokens once, sealed');
-  check($vault->balance($key)===['billing'=>null,'spent'=>[],'planning'=>[],'accounts'=>['claude'=>['billing'=>null,'spent'=>[]],'gemini'=>['billing'=>null,'spent'=>[]]]],'the balances are off until they are entered');
+  $off=$vault->balance($key);check(array_diff_key($off,['planners'=>1])===['billing'=>null,'spent'=>[],'planning'=>[],'accounts'=>['claude'=>['billing'=>null,'spent'=>[]],'gemini'=>['billing'=>null,'spent'=>[]]]]&&$off['planners']==new stdClass,'the balances are off until they are entered');
   rejects(fn()=>$vault->setBilling(['balance'=>'50','topup'=>100,'day'=>24],$key),'the balance must be a number');
   rejects(fn()=>$vault->setBilling(['balance'=>50,'topup'=>100,'day'=>32],$key),'the top-up day is a day of the month');
   rejects(fn()=>$vault->setBilling(['balance'=>50,'topup'=>-1,'day'=>24],$key),'the top-up is not negative');
@@ -89,7 +89,7 @@ try{
   $oldImage=$vault->saveImage($bytes,['title'=>'Old','prompt'=>'old','original_prompt'=>'old','options'=>OpenAI::options(['thinking'=>'high']),'parent_ids'=>[],'job_id'=>$oldJob,'usage'=>['total_tokens'=>10],'planning_usage'=>$planUsage,'variation_usage'=>['input_tokens'=>50,'output_tokens'=>60]],$key);
   $vault->db->prepare('INSERT INTO spend(job_id,user_id,created,data) VALUES(?,?,?,CAST(? AS BLOB))')->execute([$oldJob,$vault->owner(),time(),Crypto::seal(json_encode(['model'=>'gpt-image-2','usage'=>['input_tokens'=>10,'output_tokens'=>20,'input_tokens_details'=>['text_tokens'=>10,'image_tokens'=>0]]]),$key,"spend:$oldJob")]);
   $upgraded=$vault->balance($key);$again=$vault->balance($key);
-  check($upgraded['spent'][0]['requests']===3&&$upgraded['spent'][1]['requests']===3&&$upgraded['spent'][1]['output_tokens']===900+900+60&&$upgraded===$again,'a request from before planning was counted gets the planning kept in its image, once');
+  check($upgraded['spent'][0]['requests']===3&&$upgraded['spent'][1]['requests']===3&&$upgraded['spent'][1]['output_tokens']===900+900+60&&json_encode($upgraded)===json_encode($again),'a request from before planning was counted gets the planning kept in its image, once');
   check($upgraded['planning']['high']['calls']===1&&$upgraded['planning']['variation']===['model'=>OpenAI::PLANNER,'calls'=>1,'input_tokens'=>50,'cached_tokens'=>0,'output_tokens'=>60],'its effort comes from the options of the image, and the directions of a batch are counted apart');
   $q=$vault->db->prepare('SELECT data FROM spend WHERE job_id=?');$q->execute([$oldJob]);
   check(count(json_decode(Crypto::open((string)$q->fetchColumn(),$key,"spend:$oldJob"),true)['entries'])===3,'and is saved in the new shape');

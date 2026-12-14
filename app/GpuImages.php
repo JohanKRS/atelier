@@ -11,7 +11,8 @@ namespace Studio;
  * What differs from the image APIs, and how the app makes up for it:
  * - Size: MiniMax H3-Image draws at about 16 MP natively (4 to 20 MP). The quality sets the megapixels; the size asked
  *   for gives the aspect ratio, and the area when it is bigger (Ampliar).
- * - Prompt planning: the H3 prompt expander of ComfyUI's official templates, on the GPU itself, at no cost.
+ * - Prompt planning: the H3 prompt expander of ComfyUI's official templates, on the GPU itself, at no cost; or a text
+ *   model the person chose (Planner), which plans the prompt on this server before the request waits in line.
  * - A marked area (the brush, Expandir): the model has no mask, so a copy with the area painted magenta goes last (as for
  *   Nano Banana), and the worker pastes the result into the original only inside the area, so nothing else changes.
  * - LoRAs from the account's list (Gpu::loras), each at the strength chosen.
@@ -100,13 +101,15 @@ final class GpuImages
     /**
      * The prompt as the worker gets it: @1, @2… as the model reads the pictures (<Picture 1>…), then what the server adds
      * for every image model (the direction of a varied batch, that it is one image of a set, the fidelity rules of an
-     * edit, the Limpar notice), and what the copy that marks an area means.
+     * edit, the Limpar notice), and what the copy that marks an area means. A prompt the text model the person chose
+     * planned (Jobs::planGpuPrompt) takes the place of the one written.
      */
     public static function prompt(array $p): string
     {
         $count = count($p['references'] ?? []);
         $operation = (string)($p['operation'] ?? 'generate');
-        $prompt = OpenAI::finishPrompt($p, self::mentions((string)$p['prompt'], $count));
+        $written = is_string($p['planned_prompt'] ?? null) ? $p['planned_prompt'] : (string)$p['prompt'];
+        $prompt = OpenAI::finishPrompt($p, self::mentions($written, $count));
         // The fidelity rules and the Limpar notice speak of "the input image".
         if ($operation !== 'generate' && $count) $prompt = "<Picture 1> is the input image, the one being changed.\n\n".$prompt;
         if (!empty($p['mask']) && $count) $prompt = self::markNote($count + 1, $operation === 'expand')."\n\n".$prompt;
@@ -122,7 +125,7 @@ final class GpuImages
     public static function planParts(array $p): array
     {
         $marker = "\u{E000}";
-        $parts = explode($marker, self::prompt(['prompt'=>$marker] + $p), 2);
+        $parts = explode($marker, self::prompt(['prompt'=>$marker, 'planned_prompt'=>null] + $p), 2);
         $count = count($p['references'] ?? []);
         $typed = self::mentions((string)$p['prompt'], $count);
         if (!empty($p['mask']) && $count) $typed = self::markNote($count + 1, ($p['operation'] ?? '') === 'expand')."\n\n".$typed;

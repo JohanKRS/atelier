@@ -35,6 +35,9 @@ final class OpenAI implements ImageClient
     private function charge(mixed $usage, string $kind, ?string $effort): void
     { if (is_array($usage)) $this->paid[]=['model'=>self::PLANNER,'usage'=>$usage,'kind'=>$kind,'effort'=>$effort]; }
 
+    /** The text model the person chose to plan with (Planner), instead of PLANNER. */
+    private ?Planner $planner = null;
+    public function withPlanner(?Planner $planner): ImageClient { $copy=clone $this; $copy->planner=$planner; return $copy; }
     /** The monitor receives a phase name when a step starts and null while waiting; returning true cancels. */
     public function withMonitor(\Closure $monitor): ImageClient { $copy=clone $this; $copy->monitor=$monitor; return $copy; }
     /** Receives (string $imageBytes, int $index) for each streamed partial image. */
@@ -144,13 +147,15 @@ final class OpenAI implements ImageClient
 
     public static function options(array $input): array
     {
-        $s=array_merge(['model'=>'gpt-image-2.6-flare','size'=>'1024x1024','quality'=>'high','complexity'=>'high','format'=>'png','background'=>'auto','compression'=>90,'n'=>1,'moderation'=>'low','thinking'=>'off','previews'=>2,'vary'=>false], $input);
+        $s=array_merge(['model'=>'gpt-image-2.6-flare','size'=>'1024x1024','quality'=>'high','complexity'=>'high','format'=>'png','background'=>'auto','compression'=>90,'n'=>1,'moderation'=>'low','thinking'=>'off','previews'=>2,'vary'=>false,'planner'=>''], $input);
         if (!is_string($s['model']) || self::meta($s['model'])===null) throw new HttpError(422,t('Model not supported.'));
         $m=self::meta($s['model']);
         foreach (['quality'=>($m['extended']?['auto','low','medium','high','xhigh','max']:['auto','low','medium','high']), 'format'=>['png','jpeg','webp'],'background'=>['auto','opaque','transparent'],'moderation'=>['low','auto'],'complexity'=>['auto','low','medium','high'],'thinking'=>['off','none','low','medium','high','xhigh','max']] as $field=>$allowed) {
             if (!in_array($s[$field],$allowed,true)) throw new HttpError(422,t('Invalid option: {field}.', ['field'=>$field]));
         }
         if (!is_bool($s['vary'])) throw new HttpError(422,t('Invalid option: vary.'));
+        // The text model that plans (Planner): '' for the image model's own.
+        $s['planner']=Planner::choice($s['planner']);
         if ($s['background']==='transparent' && $s['format']==='jpeg') throw new HttpError(422,t('Transparency requires PNG or WebP.'));
         $s['n']=filter_var($s['n'],FILTER_VALIDATE_INT); $s['compression']=filter_var($s['compression'],FILTER_VALIDATE_INT); $s['previews']=filter_var($s['previews'],FILTER_VALIDATE_INT);
         if ($s['previews']===false || $s['previews']<0 || $s['previews']>3) throw new HttpError(422,t('Invalid number of previews.'));
@@ -162,7 +167,7 @@ final class OpenAI implements ImageClient
             if (!$m['flex'] && !in_array($s['size'],['1024x1024','1024x1536','1536x1024'],true)) throw new HttpError(422,t('This model only accepts 1:1, 2:3, 3:2 or automatic.'));
             if ($w%16 || $h%16 || max($w,$h)>3840 || max($w,$h)/min($w,$h)>3 || $w*$h<655360 || $w*$h>8294400) throw new HttpError(422,t('Use multiples of 16, a ratio up to 3:1 and between 655,360 and 8,294,400 pixels (longest side 3,840).'));
         }
-        return array_intersect_key($s,array_flip(['model','size','quality','complexity','format','background','compression','n','moderation','thinking','previews','vary']));
+        return array_intersect_key($s,array_flip(['model','size','quality','complexity','format','background','compression','n','moderation','thinking','previews','vary','planner']));
     }
     /**
      * Fallback directions for a varied batch, used when its planning fails: the first image keeps the prompt as written
@@ -211,6 +216,7 @@ final class OpenAI implements ImageClient
     public function planVariations(string $prompt, array $references, int $count, bool $edit): array
     {
         $this->step('varying');
+        if ($this->planner!==null) return self::chosenVariations($this->planner,$this->paid,self::resolveMentions($prompt,count($references),$edit),$references,$count,$edit,fn(): bool => $this->signal(null));
         $content=[['type'=>'input_text','text'=>"Request:\n".self::resolveMentions($prompt,count($references),$edit)]];
         foreach ($references as $ref) $content[]=['type'=>'input_image','image_url'=>$ref,'detail'=>'low'];
         $plan=$this->request('/responses',[
@@ -228,6 +234,18 @@ final class OpenAI implements ImageClient
         $variations=self::cleanVariations($json['variations']??null);
         if (!$variations) throw new HttpError(502,t('The planning of the variations returned no directions.'));
         return ['variations'=>array_slice($variations,0,$count),'usage'=>$plan['usage']??null];
+    }
+
+    /**
+     * The directions of a varied batch from the planner the person chose (for OpenAI's and Gemini's clients), paid into
+     * $paid. @return array{variations:list<string>,usage:array}
+     */
+    public static function chosenVariations(Planner $planner, \ArrayObject $paid, string $request, array $references, int $count, bool $edit, \Closure $cancel): array
+    {
+        $r=$planner->planVariations($request,$references,$count,$edit,$cancel);
+        $paid[]=$r['paid'];
+        if (!$r['variations']) throw new HttpError(502,t('The planning of the variations returned no directions.'));
+        return ['variations'=>$r['variations'],'usage'=>$r['usage']];
     }
 
     /** The instructions of the planning model for the directions of a varied batch, for OpenAI's and Gemini's. */
@@ -346,11 +364,17 @@ final class OpenAI implements ImageClient
      * Asks the planning model to rewrite the request as a precise visual prompt.
      * @param list<string> $references data URLs of the input images
      * @param bool $cleaned the first image was blurred on purpose by Limpar: the planner is told (CLEANED_PLANNING)
-     * @return array{0:array,1:?string,2:?string} the raw response, the planned prompt, and why there is none
+     * @return array{0:array,1:?string,2:?string} the raw response (with the planner the person chose: its usage), the
+     *                                            planned prompt, and why there is none
      *                                            ('refused' or 'incomplete') when it could not be used
      */
     private function planPrompt(string $prompt, array $references, string $effort, bool $cleaned=false): array
     {
+        if ($this->planner!==null) {
+            [$planned,$skipped,$paid]=$this->planner->planPrompt($prompt,$references,$effort,$cleaned && $references ? self::CLEANED_PLANNING : '',fn(): bool => $this->signal(null));
+            $this->paid[]=$paid;
+            return [['usage'=>$paid['usage']],$planned,$skipped];
+        }
         $content=[['type'=>'input_text','text'=>$cleaned && $references ? $prompt."\n\n".self::CLEANED_PLANNING : $prompt]];
         foreach ($references as $ref) $content[]=['type'=>'input_image','image_url'=>$ref,'detail'=>'auto'];
         $plan=$this->request('/responses',[
